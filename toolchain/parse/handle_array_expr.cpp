@@ -32,7 +32,8 @@ auto HandleArrayExprComma(Context& context) -> void {
     context.AddLeafNode(NodeKind::ArrayExprComma, *context.position(), true);
     CARBON_DIAGNOSTIC(ExpectedArrayComma, Error,
                       "expected `,` in `array(Type, Count)`");
-    context.emitter().Emit(*context.position(), ExpectedArrayComma);
+    context.emitter().Emit(context.PointAfterPreviousToken(),
+                           ExpectedArrayComma);
     state.has_error = true;
   }
   context.PushState(state, StateKind::ArrayExprFinish);
@@ -41,8 +42,7 @@ auto HandleArrayExprComma(Context& context) -> void {
 
 auto HandleArrayExprFinish(Context& context) -> void {
   auto state = context.PopState();
-  context.ConsumeAndAddCloseSymbol(*(Lex::TokenIterator(state.token)), state,
-                                   NodeKind::ArrayExpr);
+  context.ConsumeAndAddCloseSymbol(state, NodeKind::ArrayExpr);
 }
 
 }  // namespace Carbon::Parse

@@ -20,9 +20,13 @@ namespace Carbon::Check {
 // However, it's important that we use it during monomorphization, where we
 // don't want to trigger a request for more monomorphization.
 // TODO: Remove the other call to this function.
+//
+// If the type is not complete because an entity it is built from isn't,
+// `diagnoser`, when set, builds the diagnostic, which gets a label saying
+// which entity.
 auto TryToCompleteType(Context& context, SemIR::TypeId type_id,
-                       SemIR::LocId loc_id,
-                       MakeDiagnosticBuilderFn diagnoser = nullptr) -> bool;
+                       SemIR::LocId loc_id, Diagnoser diagnoser = nullptr)
+    -> bool;
 
 // Completes the type `type_id`. CHECK-fails if it can't be completed.
 auto CompleteTypeOrCheckFail(Context& context, SemIR::TypeId type_id) -> void;
@@ -30,62 +34,99 @@ auto CompleteTypeOrCheckFail(Context& context, SemIR::TypeId type_id) -> void;
 // Like `TryToCompleteType`, but for cases where it is an error for the type
 // to be incomplete.
 //
-// If the type is not complete, `diagnoser` is invoked to diagnose the issue,
-// if a `diagnoser` is provided. The builder it returns will be annotated to
-// describe the reason why the type is not complete.
+// If the type is not complete because an entity it is built from isn't,
+// `diagnoser` builds the diagnostic, which gets a label saying which entity.
+// `diagnoser` must be set and should build an error. If `type_id` is
+// dependent, the completeness of the type will be enforced during
+// monomorphization, and `loc_id` is used as the location for a diagnostic
+// produced at that time.
 //
-// `diagnoser` should build an error diagnostic. If `type_id` is dependent,
-// the completeness of the type will be enforced during monomorphization, and
-// `loc_id` is used as the location for a diagnostic produced at that time.
+// Note that in general, the code that creates an inst is responsible for
+// enforcing any type completeness requirements associated with that inst; it
+// should not rely on its downstream consumers to do so.
 auto RequireCompleteType(Context& context, SemIR::TypeId type_id,
-                         SemIR::LocId loc_id, MakeDiagnosticBuilderFn diagnoser)
-    -> bool;
+                         SemIR::LocId loc_id, Diagnoser diagnoser) -> bool;
 
-// Returns true for types that have an object representation that may be used as
-// a return type or variable type. Returns true for all facet types, since their
-// representation is always the same and is never considered abstract.
-// Otherwise, this is like `RequireCompleteType`, but also require the type to
-// not be abstract. If it is, `abstract_diagnoser` is used to diagnose the
-// problem, and this function returns false.
+// Returns whether the type is complete and concrete.
+//
+// Avoid calling this where possible, as it can lead to coherence issues.
+// Usually you want a diagnostic when it's not, so call RequireConcreteType.
+//
+// The `type_id` must be complete, so `TryToCompleteType` must have already been
+// called, or this function may crash.
+auto TryIsConcreteType(Context& context, SemIR::TypeId type_id,
+                       SemIR::LocId loc_id) -> bool;
+
+// Returns true for types that are complete and that have an object
+// representation that may be used as a return type or variable type.
+//
+// `complete_type_diagnoser` builds the diagnostic when the type is not
+// complete, and `concrete_type_diagnoser` when it is complete but not
+// concrete. Both must be set.
 //
 // Note: class types are abstract if marked using the `abstract` keyword; tuple
 // and struct types are abstract if any element is abstract.
 auto RequireConcreteType(Context& context, SemIR::TypeId type_id,
-                         SemIR::LocId loc_id, MakeDiagnosticBuilderFn diagnoser,
-                         MakeDiagnosticBuilderFn abstract_diagnoser) -> bool;
+                         SemIR::LocId loc_id, Diagnoser complete_type_diagnoser,
+                         Diagnoser concrete_type_diagnoser) -> bool;
 
-// Returns the type `type_id` if it is a complete type, or produces an
-// incomplete type error and returns an error type. This is a convenience
-// wrapper around `RequireCompleteType`.
-auto AsCompleteType(Context& context, SemIR::TypeId type_id,
-                    SemIR::LocId loc_id, MakeDiagnosticBuilderFn diagnoser)
-    -> SemIR::TypeId;
-
-// Returns the type `type_id` if it is a concrete type, or produces an
-// incomplete or abstract type error and returns an error type. This is a
-// convenience wrapper around `RequireConcreteType`.
-auto AsConcreteType(Context& context, SemIR::TypeId type_id,
-                    SemIR::LocId loc_id, MakeDiagnosticBuilderFn diagnoser,
-                    MakeDiagnosticBuilderFn abstract_diagnoser)
-    -> SemIR::TypeId;
+// Performs `RequireIdentifiedFacetType`, but it is not an error if the facet
+// type is not identified.
+//
+// If `allow_partially_identified` is true, the facet type may be partially
+// identified, which can contain interfaces from a named constraint that is in
+// the middle of being defined.
+auto TryToIdentifyFacetType(Context& context, SemIR::LocId loc_id,
+                            SemIR::ConstantId self_const_id,
+                            SemIR::TypeId facet_type_type_id,
+                            bool allow_partially_identified)
+    -> IdentifiedFacetTypeId;
 
 // Requires the named constraints in the facet type to be complete, so that the
-// set of interfaces the facet type requires is known. Since named constraints
-// are not yet supported, this currently never fails. Eventually this function
-// will be passed a diagnoser for facet types that use some incomplete named
-// constraint, and return `None` in that case. If not `None`, the result will be
-// present in context.identified_facet_type()`.
-auto RequireIdentifiedFacetType(Context& context,
-                                const SemIR::FacetType& facet_type)
-    -> SemIR::IdentifiedFacetTypeId;
+// set of interfaces the facet type requires is known. The `self_const_id` is a
+// facet expression that is the self that the FacetType is constraining. The
+// `facet_type_inst_id` must be a FacetType (or ErrorInst). Produces a set of
+// interfaces that must be implemented for a set of facets, most of them for the
+// `self_const_id`. Returns None if any error is found, and where the error is a
+// constraint that isn't complete, builds the diagnostic through `diagnoser`
+// when it is set.
+//
+// The `self_const_id` is converted to its canonical facet representation (any
+// `as type` conversion is stripped off), and this is visible in the resulting
+// IdentifiedFacetType. Comparing the `self_const_id` against the output self
+// values requires the caller to also canonicalize the `self_const_id`.
+//
+// Any symbolic witness (LookupImplWitness) in the IdentifiedFacetType that is
+// modified by identification, by having `.Self` substituted, will be returned
+// as an IdentifiedWitness instruction. This allows the caller control over how
+// to resolve those witnesses, either by evaluating them as a LookupImplWitness
+// which performs the impl lookup operation, or by replacing them with an
+// already-known witness. All values on the IdentifiedFacetType should be
+// modified by `EvaluateIdentifiedWitnesses` or `SubstIdentifiedWitnesses` to
+// replace those temporary witnesses.
+//
+// TODO: Remove the null-`diagnoser` case, which only impl lookup uses, in
+// favor of `TryToIdentifyFacetType`.
+auto RequireIdentifiedFacetType(Context& context, SemIR::LocId loc_id,
+                                SemIR::ConstantId self_const_id,
+                                SemIR::TypeId facet_type_type_id,
+                                Diagnoser diagnoser) -> IdentifiedFacetTypeId;
 
-// Adds a note to a diagnostic explaining that a class is incomplete.
-auto NoteIncompleteClass(Context& context, SemIR::ClassId class_id,
-                         DiagnosticBuilder& builder) -> void;
+// Emits the diagnostic `diagnoser` builds, with a label saying why the class
+// is incomplete.
+auto DiagnoseIncompleteClass(Context& context, SemIR::ClassId class_id,
+                             Diagnoser diagnoser) -> void;
 
-// Adds a note to a diagnostic explaining that an interface is not defined.
-auto NoteIncompleteInterface(Context& context, SemIR::InterfaceId interface_id,
-                             DiagnosticBuilder& builder) -> void;
+// Emits the diagnostic `diagnoser` builds, with a label saying why the
+// interface is not defined.
+auto DiagnoseIncompleteInterface(Context& context,
+                                 SemIR::InterfaceId interface_id,
+                                 Diagnoser diagnoser) -> void;
+
+// Emits the diagnostic `diagnoser` builds, with a label saying where the class
+// was declared abstract.
+auto DiagnoseAbstractClass(Context& context, SemIR::ClassId class_id,
+                           bool direct_use, Diagnoser diagnoser) -> void;
 
 }  // namespace Carbon::Check
 

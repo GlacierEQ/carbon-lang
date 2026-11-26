@@ -50,6 +50,8 @@ class NameStoreWrapper {
   // `name_id` is `None`.
   auto GetIRBaseName(NameId name_id) const -> llvm::StringRef;
 
+  auto OutputYaml() const -> Yaml::OutputMapping;
+
  private:
   const SharedValueStores::IdentifierStore* identifiers_;
 };

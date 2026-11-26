@@ -6,8 +6,8 @@
 #define CARBON_TOOLCHAIN_LANGUAGE_SERVER_LANGUAGE_SERVER_H_
 
 #include "common/ostream.h"
-#include "toolchain/diagnostics/diagnostic_consumer.h"
-#include "toolchain/install/install_paths.h"
+#include "toolchain/base/install_paths.h"
+#include "toolchain/diagnostics/consumer.h"
 
 namespace Carbon::LanguageServer {
 
@@ -18,8 +18,8 @@ namespace Carbon::LanguageServer {
 // This is thread-hostile because `clangd::LoggingSession` relies on a global.
 auto Run(const InstallPaths& installation, FILE* input_stream,
          llvm::raw_ostream& output_stream, llvm::raw_ostream& error_stream,
-         llvm::raw_ostream* vlog_stream, Diagnostics::Consumer& consumer)
-    -> bool;
+         llvm::raw_ostream* vlog_stream, Diagnostics::Consumer& consumer,
+         bool prelude_import) -> bool;
 
 }  // namespace Carbon::LanguageServer
 

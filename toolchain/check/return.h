@@ -14,15 +14,17 @@ namespace Carbon::Check {
 // return from.
 auto GetCurrentFunctionForReturn(Context& context) -> SemIR::Function&;
 
-// Gets the return slot of the function that lexically encloses the current
-// location.
-auto GetCurrentReturnSlot(Context& context) -> SemIR::InstId;
+// Gets the return parameter corresponding to `function`'s `returned var`.
+// Returns None if the `returned var` doesn't correspond to a return parameter
+// (e.g. because it doesn't have an in-place init representation).
+auto GetReturnedVarParam(Context& context, const SemIR::Function& function)
+    -> SemIR::InstId;
 
 // Checks a `returned var` binding and registers it as the current `returned
 // var` in this scope.
 auto RegisterReturnedVar(Context& context, Parse::NodeId returned_node,
                          Parse::NodeId type_node, SemIR::TypeId type_id,
-                         SemIR::InstId bind_id) -> void;
+                         SemIR::InstId bind_id, SemIR::NameId name_id) -> void;
 
 // Checks and builds SemIR for a `return;` statement.
 auto BuildReturnWithNoExpr(Context& context, SemIR::LocId loc_id) -> void;
@@ -33,6 +35,14 @@ auto BuildReturnWithExpr(Context& context, SemIR::LocId loc_id,
 
 // Checks and builds SemIR for a `return var;` statement.
 auto BuildReturnVar(Context& context, Parse::ReturnStatementId node_id) -> void;
+
+// Deduces the return type of the current function, which must have an
+// undeduced return type, from the `return` statements in its body, and
+// completes the initialization of their return values. Called at the end of the
+// function body. Returns false if there are no `return` statements to deduce
+// from, after diagnosing that.
+auto DeduceReturnTypeAtEndOfBody(Context& context,
+                                 SemIR::FunctionId function_id) -> bool;
 
 }  // namespace Carbon::Check
 

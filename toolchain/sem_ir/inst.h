@@ -17,6 +17,7 @@
 #include "toolchain/base/index_base.h"
 #include "toolchain/base/int.h"
 #include "toolchain/base/value_store.h"
+#include "toolchain/sem_ir/bundle.h"
 #include "toolchain/sem_ir/id_kind.h"
 #include "toolchain/sem_ir/ids.h"
 #include "toolchain/sem_ir/inst_kind.h"
@@ -27,6 +28,8 @@ namespace Carbon::SemIR {
 
 template <typename... TypedInsts>
 struct CategoryOf;
+
+class File;
 
 // InstLikeTypeInfo is an implementation detail, and not public API.
 namespace Internal {
@@ -185,36 +188,6 @@ concept InstLikeType = requires { sizeof(InstLikeTypeInfo<T>); };
 //   data where the instruction's kind is not known.
 class Inst : public Printable<Inst> {
  public:
-  // Associates an argument (arg0 or arg1) with its IdKind.
-  class ArgAndKind {
-   public:
-    explicit ArgAndKind(IdKind kind, int32_t value)
-        : kind_(kind), value_(value) {}
-
-    // Converts to `IdT`, validating the `kind` matches.
-    template <typename IdT>
-    auto As() const -> IdT {
-      CARBON_DCHECK(kind_ == IdKind::For<IdT>);
-      return IdT(value_);
-    }
-
-    // Converts to `IdT`, returning nullopt if the kind is incorrect.
-    template <typename IdT>
-    auto TryAs() const -> std::optional<IdT> {
-      if (kind_ != IdKind::For<IdT>) {
-        return std::nullopt;
-      }
-      return IdT(value_);
-    }
-
-    auto kind() const -> IdKind { return kind_; }
-    auto value() const -> int32_t { return value_; }
-
-   private:
-    IdKind kind_;
-    int32_t value_;
-  };
-
   // Makes an instruction for a singleton. This exists to support simple
   // construction of all singletons by File.
   static auto MakeSingleton(InstKind kind) -> Inst {
@@ -229,8 +202,7 @@ class Inst : public Printable<Inst> {
 
   template <typename TypedInst>
     requires Internal::InstLikeType<TypedInst>
-  // NOLINTNEXTLINE(google-explicit-constructor)
-  Inst(TypedInst typed_inst)
+  explicit(false) Inst(TypedInst typed_inst)
       // kind_ is always overwritten below.
       : kind_(),
         type_id_(TypeId::None),
@@ -258,6 +230,13 @@ class Inst : public Printable<Inst> {
     requires Internal::InstLikeType<TypedInst>
   auto Is() const -> bool {
     return Internal::InstLikeTypeInfo<TypedInst>::IsKind(kind());
+  }
+
+  // Returns whether this instruction has one of the specified types.
+  template <typename... TypedInsts>
+    requires(... && Internal::InstLikeType<TypedInsts>)
+  auto IsOneOf() const -> bool {
+    return (... || Internal::InstLikeTypeInfo<TypedInsts>::IsKind(kind()));
   }
 
   // Casts this instruction to the given typed instruction, which must match the
@@ -322,11 +301,11 @@ class Inst : public Printable<Inst> {
   auto arg1() const -> int32_t { return arg1_; }
 
   // Returns arguments with their IdKind.
-  auto arg0_and_kind() const -> ArgAndKind {
-    return ArgAndKind(ArgKindTable[kind_].first, arg0_);
+  auto arg0_and_kind() const -> IdAndKind {
+    return IdAndKind(ArgKindTable[kind_].first, arg0_);
   }
-  auto arg1_and_kind() const -> ArgAndKind {
-    return ArgAndKind(ArgKindTable[kind_].second, arg1_);
+  auto arg1_and_kind() const -> IdAndKind {
+    return IdAndKind(ArgKindTable[kind_].second, arg1_);
   }
 
   // Sets the type of this instruction.
@@ -338,22 +317,9 @@ class Inst : public Printable<Inst> {
     arg1_ = arg1;
   }
 
-  // Convert a field to its raw representation, used as `arg0_` / `arg1_`.
-  static constexpr auto ToRaw(AnyIdBase base) -> int32_t { return base.index; }
-  static constexpr auto ToRaw(IntId id) -> int32_t { return id.AsRaw(); }
-
-  // Convert a field from its raw representation.
-  template <typename T>
-    requires IdKind::Contains<T>
-  static constexpr auto FromRaw(int32_t raw) -> T {
-    return T(raw);
-  }
-  template <>
-  constexpr auto FromRaw<IntId>(int32_t raw) -> IntId {
-    return IntId::MakeRaw(raw);
-  }
-
   auto Print(llvm::raw_ostream& out) const -> void;
+
+  auto CacheBundleDebugKinds(const BundleStore& bundles) const -> void;
 
   friend auto operator==(Inst lhs, Inst rhs) -> bool {
     return std::memcmp(&lhs, &rhs, sizeof(Inst)) == 0;
@@ -411,11 +377,12 @@ struct LocIdAndInst {
     return LocIdAndInst(LocId::None, inst, /*is_unchecked=*/true);
   }
 
-  // Unsafely form a pair of a location and an instruction. Used in the cases
-  // where we can't statically enforce the type matches.
-  static auto UncheckedLoc(LocId loc_id, Inst inst) -> LocIdAndInst {
-    return LocIdAndInst(loc_id, inst, /*is_unchecked=*/true);
-  }
+  // Constructs a `LocIdAndInst` with a runtime verification of the location.
+  //
+  // Prefer `LocIdAndInst` constructors with compile-time verification,
+  // or `AddInst` overloads which make use of those constructors.
+  static auto RuntimeVerified(const File& file, LocId loc_id, Inst inst)
+      -> LocIdAndInst;
 
   // Construction for the common case with a typed node.
   template <typename InstT>
@@ -429,21 +396,32 @@ struct LocIdAndInst {
     requires(Internal::HasUntypedNodeId<InstT>)
   LocIdAndInst(LocId loc_id, InstT inst) : loc_id(loc_id), inst(inst) {}
 
+  // For `ImportIRInstId`, use `RuntimeVerified`.
+  template <typename InstT>
+  LocIdAndInst(ImportIRInstId loc_id, InstT inst) = delete;
+
   LocId loc_id;
   Inst inst;
 
  private:
+  // For `InstStore::GetWithLocId` to construct unchecked values.
+  friend class InstStore;
+
   // Note `is_unchecked` serves to disambiguate from public constructors.
   explicit LocIdAndInst(LocId loc_id, Inst inst, bool /*is_unchecked*/)
       : loc_id(loc_id), inst(inst) {}
 };
 
 // Provides a ValueStore wrapper for an API specific to instructions.
+//
+// InstIds in this store are tagged by an IdTag using the File's CheckIRId as
+// the tag value.
 class InstStore {
  public:
   using IdType = InstId;
+  using IdTagType = IdTag<IdType, Tag<CheckIRId>>;
 
-  explicit InstStore(File* file) : file_(file) {}
+  explicit InstStore(File* file, int32_t reserved_inst_ids);
 
   // Adds an instruction to the instruction list, returning an ID to reference
   // the instruction. Note that this doesn't add the instruction to any
@@ -485,7 +463,7 @@ class InstStore {
 
   // Returns the requested instruction and its location ID.
   auto GetWithLocId(InstId inst_id) const -> LocIdAndInst {
-    return LocIdAndInst::UncheckedLoc(LocId(inst_id), Get(inst_id));
+    return LocIdAndInst(LocId(inst_id), Get(inst_id), /*is_unchecked=*/true);
   }
 
   // Returns whether the requested instruction is the specified type.
@@ -494,12 +472,22 @@ class InstStore {
     return Get(inst_id).Is<InstT>();
   }
 
+  // Returns whether the requested instruction is one of the specified types.
+  template <typename... InstTs>
+  auto IsOneOf(InstId inst_id) const -> bool {
+    return Get(inst_id).IsOneOf<InstTs...>();
+  }
+
   // Returns the requested instruction, which is known to have the specified
   // type.
   template <typename InstT>
   auto GetAs(InstId inst_id) const -> InstT {
     return Get(inst_id).As<InstT>();
   }
+
+  // Use `Get()` when the instruction type is known.
+  template <typename InstT, typename KnownInstT>
+  auto GetAs(KnownInstId<KnownInstT> inst_id) const = delete;
 
   // Returns the requested instruction as the specified type, if it is of that
   // type.
@@ -522,21 +510,20 @@ class InstStore {
     return TryGetAs<InstT>(inst_id);
   }
 
-  template <class InstT>
+  // Returns the `KnownInstId` form of `inst_id`. Requires a matching
+  // instruction type.
+  template <typename InstT>
+  auto GetAsKnownInstId(InstId inst_id) const -> KnownInstId<InstT> {
+    CARBON_CHECK(Is<InstT>(inst_id), "Casting inst {0} to wrong kind {1}",
+                 Get(inst_id), Internal::InstLikeTypeInfo<InstT>::DebugName());
+    return KnownInstId<InstT>::UnsafeMake(inst_id);
+  }
+
+  template <typename InstT>
   struct GetAsWithIdResult {
-    SemIR::KnownInstId<InstT> inst_id;
+    KnownInstId<InstT> inst_id;
     InstT inst;
   };
-
-  // Returns the requested instruction, which is known to have the specified
-  // type, along with the original `InstId`, encoding the work of checking its
-  // type in a `KnownInstId`.
-  template <typename InstT>
-  auto GetAsWithId(InstId inst_id) const -> GetAsWithIdResult<InstT> {
-    auto inst = GetAs<InstT>(inst_id);
-    return {.inst_id = SemIR::KnownInstId<InstT>::UnsafeMake(inst_id),
-            .inst = inst};
-  }
 
   // Returns the requested instruction, if it is of that type, along with the
   // original `InstId`, encoding the work of checking its type in a
@@ -548,8 +535,8 @@ class InstStore {
     if (!inst) {
       return std::nullopt;
     }
-    return {{.inst_id = SemIR::KnownInstId<InstT>::UnsafeMake(inst_id),
-             .inst = *inst}};
+    return {
+        {.inst_id = KnownInstId<InstT>::UnsafeMake(inst_id), .inst = *inst}};
   }
 
   // Attempts to convert the given instruction to the type that contains
@@ -559,14 +546,14 @@ class InstStore {
   template <typename InstT, typename InstIdT>
     requires std::derived_from<InstIdT, InstId>
   auto TryUnwrap(Inst& inst, InstId& inst_id, InstIdT InstT::* member) const
-      -> std::pair<std::optional<InstT>, InstId> {
+      -> std::pair<std::optional<InstT>, KnownInstId<InstT>> {
     if (auto wrapped_inst = inst.TryAs<InstT>()) {
-      auto wrapped_inst_id = inst_id;
+      auto wrapped_inst_id = KnownInstId<InstT>::UnsafeMake(inst_id);
       inst_id = (*wrapped_inst).*member;
       inst = Get(inst_id);
       return {wrapped_inst, wrapped_inst_id};
     }
-    return {std::nullopt, InstId::None};
+    return {std::nullopt, KnownInstId<InstT>::None};
   }
 
   // Returns a resolved LocId, which will point to a parse node, an import, or
@@ -612,7 +599,8 @@ class InstStore {
 
   // Overwrites a given instruction's location with a new value.
   auto SetLocId(InstId inst_id, LocId loc_id) -> void {
-    loc_ids_[inst_id.index] = loc_id;
+    auto index = values_.GetRawIndex(inst_id);
+    loc_ids_[index] = loc_id;
   }
 
   // Overwrites a given instruction and location ID with a new value.
@@ -635,13 +623,19 @@ class InstStore {
   }
 
   auto values() const [[clang::lifetimebound]]
-  -> ValueStore<InstId, Inst>::Range {
+  -> ValueStore<InstId, Inst, Tag<CheckIRId>>::Range {
     return values_.values();
   }
   auto size() const -> int { return values_.size(); }
   auto enumerate() const [[clang::lifetimebound]] -> auto {
     return values_.enumerate();
   }
+
+  auto GetRawIndex(InstId id) const -> int32_t {
+    return values_.GetRawIndex(id);
+  }
+
+  auto GetIdTag() const -> IdTagType { return values_.GetIdTag(); }
 
  private:
   // Given a symbolic type, get the corresponding unattached type.
@@ -650,35 +644,42 @@ class InstStore {
   // Gets the specified location for an instruction, without performing any
   // canonicalization.
   auto GetNonCanonicalLocId(InstId inst_id) const -> LocId {
-    CARBON_CHECK(static_cast<size_t>(inst_id.index) < loc_ids_.size(),
-                 "{0} {1}", inst_id.index, loc_ids_.size());
-    return loc_ids_[inst_id.index];
+    auto index = values_.GetRawIndex(inst_id);
+    CARBON_CHECK(static_cast<size_t>(index) < loc_ids_.size(), "{0} {1}", index,
+                 loc_ids_.size());
+    return loc_ids_[index];
   }
 
   File* file_;
   llvm::SmallVector<LocId> loc_ids_;
-  ValueStore<InstId, Inst> values_;
+  ValueStore<InstId, Inst, Tag<CheckIRId>> values_;
 };
 
 // Adapts BlockValueStore for instruction blocks.
-class InstBlockStore : public BlockValueStore<InstBlockId, InstId> {
+class InstBlockStore
+    : public BlockValueStore<InstBlockId, InstId, Tag<CheckIRId>> {
  public:
-  using BaseType = BlockValueStore<InstBlockId, InstId>;
+  using BaseType = BlockValueStore<InstBlockId, InstId, Tag<CheckIRId>>;
 
-  explicit InstBlockStore(llvm::BumpPtrAllocator& allocator)
-      : BaseType(allocator) {
-    auto exports_id = AddPlaceholder();
-    CARBON_CHECK(exports_id == InstBlockId::Exports);
-    auto imports_id = AddPlaceholder();
-    CARBON_CHECK(imports_id == InstBlockId::Imports);
-    auto global_init_id = AddPlaceholder();
-    CARBON_CHECK(global_init_id == InstBlockId::GlobalInit);
+  explicit InstBlockStore(llvm::BumpPtrAllocator& allocator,
+                          CheckIRId check_ir_id = CheckIRId::None)
+      : BaseType(allocator, check_ir_id, InstBlockId::ReservedIds.size()) {
+    CARBON_CHECK(size() == 1, "Empty is added by `BlockValueStore`");
+    for (auto reserved_id : InstBlockId::ReservedIds) {
+      if (reserved_id == InstBlockId::Empty) {
+        continue;
+      }
+      auto id = AddPlaceholder();
+      CARBON_CHECK(id == reserved_id);
+    }
+    CARBON_CHECK(size() == InstBlockId::ReservedIds.size());
   }
 
   // Adds an uninitialized block of the given size. The caller is expected to
   // modify values.
   auto AddUninitialized(size_t size) -> InstBlockId {
-    return values().Add(AllocateUninitialized(size));
+    return size ? values().Add(AllocateUninitialized(size))
+                : InstBlockId::Empty;
   }
 
   // Reserves and returns a block ID. The contents of the block should be
@@ -704,12 +705,22 @@ class InstBlockStore : public BlockValueStore<InstBlockId, InstId> {
 };
 
 // See common/hashing.h.
-inline auto CarbonHashValue(const Inst& value, uint64_t seed) -> HashCode {
-  Hasher hasher(seed);
+inline auto CarbonHashValue(const Inst& value) -> HashCode {
+  Hasher hasher;
   hasher.HashRaw(value);
   return static_cast<HashCode>(hasher);
 }
 
 }  // namespace Carbon::SemIR
+
+namespace Carbon {
+extern template class ValueStore<SemIR::InstBlockId,
+                                 llvm::MutableArrayRef<SemIR::InstId>,
+                                 Tag<SemIR::CheckIRId>>;
+extern template class BlockValueStore<SemIR::InstBlockId, SemIR::InstId,
+                                      Tag<SemIR::CheckIRId>>;
+extern template class ValueStore<SemIR::InstId, SemIR::Inst,
+                                 Tag<SemIR::CheckIRId>>;
+}  // namespace Carbon
 
 #endif  // CARBON_TOOLCHAIN_SEM_IR_INST_H_

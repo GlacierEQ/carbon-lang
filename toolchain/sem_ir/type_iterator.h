@@ -38,16 +38,26 @@ class TypeIterator {
   // Add a type value or facet value to be iterated over.
   //
   // The iterator will visit things in the reverse order that they are added.
-  auto Add(SemIR::InstId inst_id) -> void {
+  auto Add(InstId inst_id) -> void {
     auto type_id = sem_ir_->insts().Get(inst_id).type_id();
-    CARBON_CHECK(sem_ir_->types().IsFacetType(type_id));
+    CARBON_CHECK(sem_ir_->types().IsFacetTypeOrError(type_id),
+                 "Type {0} of type inst is not a facet type",
+                 sem_ir_->types().GetAsInst(type_id).kind());
     PushInstId(inst_id);
   }
 
   // Add an interface to be iterated over.
   //
   // The iterator will visit things in the reverse order that they are added.
-  auto Add(SemIR::SpecificInterface interface) -> void { Push(interface); }
+  auto Add(SpecificInterface interface) -> void { Push(interface); }
+
+  // Add a facet type to be iterated over. Normally a facet type is not recursed
+  // into and is just returned as a single step. This will recurse into the
+  // facet type and iterate through each extend and impls constraint. Rewrite
+  // and equality constraints are ignored.
+  //
+  // The iterator will visit things in the reverse order that they are added.
+  auto Add(FacetType facet_type) -> void { Push(facet_type); }
 
   // Iterates and returns the next `Step`. Returns `Step::Done` when complete.
   auto Next() -> Step;
@@ -55,47 +65,41 @@ class TypeIterator {
  private:
   // A work item to mark the end of an aggregate type's scope.
   struct EndType {};
-  // A work item to mark a symbolic type.
-  struct SymbolicType {
-    SemIR::TypeId facet_type_id;
+  // A work item to mark a concrete or symbolic type.
+  struct TypeValue {
+    InstId inst_id;
   };
   // A work item to mark a concrete non-type value.
   struct ConcreteNonTypeValue {
-    SemIR::InstId inst_id;
+    InstId inst_id;
   };
   // A work item to mark a symbolic non-type value.
   struct SymbolicNonTypeValue {
-    SemIR::InstId inst_id;
+    InstId inst_id;
   };
   // A work item to mark the name of a struct field.
   struct StructFieldName {
-    SemIR::NameId name_id;
+    NameId name_id;
   };
 
   using WorkItem =
-      std::variant<SemIR::TypeId, SymbolicType, ConcreteNonTypeValue,
-                   SymbolicNonTypeValue, StructFieldName,
-                   SemIR::SpecificInterface, EndType>;
+      std::variant<TypeValue, ConcreteNonTypeValue, SymbolicNonTypeValue,
+                   StructFieldName, SpecificInterface, SpecificNamedConstraint,
+                   FacetType, EndType>;
 
-  // Get the TypeId for an instruction that is not a facet value, otherwise
-  // return SymbolicType to indicate the instruction is a symbolic facet value.
-  //
-  // If the instruction is not a type value, the return is TypeId::None.
-  //
-  // We reuse the `SymbolicType` work item here to give a nice return type.
-  auto TryGetInstIdAsTypeId(SemIR::InstId inst_id) const
-      -> std::variant<SemIR::TypeId, SymbolicType>;
+  // Processes `next` when it's a type value (concrete or symbolic).
+  auto ProcessType(InstId inst_id) -> std::optional<Step>;
 
   // Get the instructions in the specific's instruction block as an ArrayRef.
-  auto GetSpecificArgs(SemIR::SpecificId specific_id) const
-      -> llvm::ArrayRef<SemIR::InstId>;
+  auto GetSpecificArgs(SpecificId specific_id) const -> llvm::ArrayRef<InstId>;
 
   // Push all arguments from the array into the work queue.
-  auto PushArgs(llvm::ArrayRef<SemIR::InstId> args) -> void;
+  auto PushArgs(llvm::ArrayRef<InstId> args) -> void;
 
-  // Push an instruction's type value into the work queue, or a marker if the
-  // instruction has a symbolic value.
-  auto PushInstId(SemIR::InstId inst_id) -> void;
+  // Push an instruction into the work queue.
+  auto PushInstId(InstId inst_id) -> void;
+  // Push a type id into the work queue.
+  auto PushTypeId(TypeId type_id) -> void;
 
   // Push the next step into the work queue.
   auto Push(WorkItem item) -> void;
@@ -112,30 +116,37 @@ class TypeIterator::Step {
 
   // Followed by generic parameters.
   struct ClassStart {
-    SemIR::ClassId class_id;
-    SemIR::TypeId type_id;
+    ClassId class_id;
+    TypeId type_id;
   };
   // Followed by its fields.
   struct StructStart {
-    SemIR::TypeId type_id;
+    TypeId type_id;
   };
   // Followed by its members.
   struct TupleStart {
-    SemIR::TypeId type_id;
+    TypeId type_id;
   };
   // Followed by generic parameters.
   struct InterfaceStart {
-    SemIR::InterfaceId interface_id;
+    InterfaceId interface_id;
+  };
+  // Followed by generic parameters.
+  struct NamedConstraintStart {
+    NamedConstraintId named_constraint_id;
   };
   // Followed by the bit width.
   struct IntStart {
-    SemIR::TypeId type_id;
+    TypeId type_id;
   };
   // Followed by the type and bound.
   struct ArrayStart {
-    SemIR::TypeId type_id;
+    TypeId type_id;
   };
-  // Followed by the pointee type.
+  // Simple wrapped types, followed by the inner type.
+  struct ConstStart {};
+  struct MaybeUnformedStart {};
+  struct PartialStart {};
   struct PointerStart {};
 
   // ===========================================================================
@@ -147,37 +158,58 @@ class TypeIterator::Step {
   struct StructStartOnly : public StructStart {};
   struct TupleStartOnly : public TupleStart {};
   struct InterfaceStartOnly : public InterfaceStart {};
+  struct NamedConstraintStartOnly : public NamedConstraintStart {};
 
   // ===========================================================================
   // Individual result values, which appear on their own or inside some scope
   // that begin with `StartWithEnd`.
 
-  // A type value.
+  // A concrete type value.
   struct ConcreteType {
-    SemIR::TypeId type_id;
+    TypeId type_id;
   };
-  // A symbolic type value, constrained by `facet_type_id`.
+  // A symbolic type value, constrained by the `facet`'s type.
   struct SymbolicType {
-    // Either a FacetType or the TypeType singleton.
-    SemIR::TypeId facet_type_id;
+    // If the symbolic type is simply a reference to a symbolic binding, this is
+    // the entity name of that binding. Otherwise, it is None.
+    EntityNameId entity_name_id;
+    // The facet, whose type is a FacetType.
+    InstId facet;
   };
   // A symbolic template type value.
   struct TemplateType {};
+
+  // A wrapper instruction around a type, which may be concrete, symbolic, or
+  // template depending on the type inside. The iterator will iterate into the
+  // wrapper instruction, so it's reasonable to ignore this step, unless the
+  // consumer wants to specifically collect them.
+  struct TypeWrapper {
+    enum Kind {
+      // A FacetValue, representing the conversion of a type to a facet type.
+      FacetValue,
+      // An access of an associated constant in a facet.
+      ImplWitnessAccess,
+    };
+    Kind kind;
+    // The wrapper instruction.
+    InstId inst_id;
+  };
+
   // A concrete non-type value, which can be found as a generic parameter for a
   // type.
   struct ConcreteValue {
     // An instruction that evaluates to the constant value.
-    SemIR::InstId inst_id;
+    InstId inst_id;
   };
   // A symbolic non-type value, which can be found as a generic parameter for a
   // type.
   struct SymbolicValue {
     // An instruction that evaluates to the constant value.
-    SemIR::InstId inst_id;
+    InstId inst_id;
   };
   // A struct field name. The field names contribute to the type of the struct.
   struct StructFieldName {
-    SemIR::NameId name_id;
+    NameId name_id;
   };
 
   // ===========================================================================
@@ -191,14 +223,15 @@ class TypeIterator::Step {
   struct Error {};
 
   // Each step is one of these.
-  using Any =
-      std::variant<ConcreteType, SymbolicType, TemplateType, ConcreteValue,
-                   SymbolicValue, StructFieldName, ClassStartOnly,
-                   StructStartOnly, TupleStartOnly, InterfaceStartOnly,
-                   ClassStart, StructStart, TupleStart, InterfaceStart,
-                   IntStart, ArrayStart, PointerStart, End, Done, Error>;
+  using Any = std::variant<
+      ConcreteType, SymbolicType, TemplateType, TypeWrapper, ConcreteValue,
+      SymbolicValue, StructFieldName, ClassStartOnly, StructStartOnly,
+      TupleStartOnly, InterfaceStartOnly, NamedConstraintStartOnly, ClassStart,
+      StructStart, TupleStart, InterfaceStart, NamedConstraintStart, IntStart,
+      ArrayStart, ConstStart, MaybeUnformedStart, PartialStart, PointerStart,
+      End, Done, Error>;
 
-  template <class T>
+  template <typename T>
   auto Is() const -> bool {
     return std::holds_alternative<T>(any);
   }
@@ -208,10 +241,9 @@ class TypeIterator::Step {
   // This is a template to allow implicit conversion directly from step values
   // that can go inside `Any` to `Step` (without having to make the `Any`
   // explicitly first).
-  template <class T>
+  template <typename T>
     requires std::constructible_from<Any, T>
-  // NOLINTNEXTLINE(google-explicit-constructor)
-  Step(T any) : any(any) {}
+  explicit(false) Step(T any) : any(any) {}
 
   Any any;
 };

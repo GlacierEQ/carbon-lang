@@ -17,6 +17,7 @@
 #include "toolchain/sem_ir/entity_with_params_base.h"
 #include "toolchain/sem_ir/ids.h"
 #include "toolchain/sem_ir/type_iterator.h"
+#include "toolchain/sem_ir/typed_insts.h"
 
 namespace Carbon::Check {
 
@@ -30,10 +31,12 @@ struct ImplInfo {
   SemIR::TypeInstId self_id;
   SemIR::InstId latest_decl_id;
   SemIR::SpecificInterface interface;
+  SemIR::InstId match_first_id;
   // Whether the `impl` decl was imported or from the local file.
   bool is_local;
   // If imported, the IR from which the `impl` decl was imported.
   SemIR::ImportIRId ir_id;
+  SemIR::LibraryNameId library_id;
   std::optional<TypeStructure> type_structure;
 };
 
@@ -41,23 +44,52 @@ struct ImplInfo {
 
 static auto GetIRId(Context& context, SemIR::InstId owning_inst_id)
     -> SemIR::ImportIRId {
-  if (!owning_inst_id.has_value()) {
-    return SemIR::ImportIRId::None;
-  }
   return GetCanonicalImportIRInst(context, owning_inst_id).ir_id();
+}
+
+// Returns if `owning_inst_id` is from the current file. This does not count an
+// api and impl file as the same file.
+static auto IsSameFile(Context& context, SemIR::InstId owning_inst_id) -> bool {
+  if (!owning_inst_id.has_value()) {
+    return false;
+  }
+  auto ir_id = GetCanonicalImportIRInst(context, owning_inst_id).ir_id();
+  return ir_id == SemIR::ImportIRId::Local;
+}
+
+// Returns if `owning_inst_id` is from the current library. This does count api
+// and impl files as the same library.
+static auto IsSameLibrary(Context& context, SemIR::InstId owning_inst_id)
+    -> bool {
+  if (!owning_inst_id.has_value()) {
+    return false;
+  }
+  auto ir_id = GetCanonicalImportIRInst(context, owning_inst_id).ir_id();
+  if (ir_id == SemIR::ImportIRId::Local) {
+    return true;
+  }
+  if (const auto* api =
+          context.import_irs().Get(SemIR::ImportIRId::ApiForImpl).sem_ir) {
+    auto& ir = context.import_irs().Get(ir_id);
+    return ir.sem_ir == api;
+  }
+  return false;
 }
 
 static auto GetImplInfo(Context& context, SemIR::ImplId impl_id) -> ImplInfo {
   const auto& impl = context.impls().Get(impl_id);
   auto ir_id = GetIRId(context, impl.first_owning_decl_id);
+  auto library_id = context.import_irs().Get(ir_id).sem_ir->library_id();
   return {.impl_id = impl_id,
           .is_final = impl.is_final,
           .witness_id = impl.witness_id,
           .self_id = impl.self_id,
           .latest_decl_id = impl.latest_decl_id(),
           .interface = impl.interface,
-          .is_local = !ir_id.has_value(),
+          .match_first_id = impl.match_first_id,
+          .is_local = ir_id == SemIR::ImportIRId::Local,
           .ir_id = ir_id,
+          .library_id = library_id,
           .type_structure =
               BuildTypeStructure(context, impl.self_id, impl.interface)};
 }
@@ -78,15 +110,15 @@ static auto DiagnoseFinalImplNotInSameFileAsRootSelfTypeOrInterface(
   using Step = SemIR::TypeIterator::Step;
   CARBON_KIND_SWITCH(step.any) {
     case CARBON_KIND(Step::ClassStart start): {
-      auto inst_id = context.classes().Get(start.class_id).first_owning_decl_id;
-      if (!GetIRId(context, inst_id).has_value()) {
+      auto inst_id = context.classes().Get(start.class_id).definition_id;
+      if (IsSameFile(context, inst_id)) {
         self_type_same_file = true;
       }
       break;
     }
     case CARBON_KIND(Step::ClassStartOnly start): {
-      auto inst_id = context.classes().Get(start.class_id).first_owning_decl_id;
-      if (!GetIRId(context, inst_id).has_value()) {
+      auto inst_id = context.classes().Get(start.class_id).definition_id;
+      if (IsSameFile(context, inst_id)) {
         self_type_same_file = true;
       }
       break;
@@ -100,7 +132,7 @@ static auto DiagnoseFinalImplNotInSameFileAsRootSelfTypeOrInterface(
       break;
   }
 
-  bool interface_same_file = !interface_ir_id.has_value();
+  bool interface_same_file = interface_ir_id == SemIR::ImportIRId::Local;
 
   if (!self_type_same_file && !interface_same_file) {
     CARBON_DIAGNOSTIC(FinalImplInvalidFile, Error,
@@ -113,23 +145,116 @@ static auto DiagnoseFinalImplNotInSameFileAsRootSelfTypeOrInterface(
   return false;
 }
 
+static auto DiagnoseOrphanImpl(Context& context, const ImplInfo& impl,
+                               SemIR::ImportIRId interface_ir_id) -> bool {
+  // If the interface is defined in this file, then the impl is not an orphan.
+  if (interface_ir_id == SemIR::ImportIRId::Local) {
+    return true;
+  }
+
+  // Look for a class in the self type, or the interface specific, that is from
+  // this file to show the impl is not an orphan.
+  auto type_iter = SemIR::TypeIterator(&context.sem_ir());
+  type_iter.Add(impl.self_id);
+  type_iter.Add(impl.interface);
+
+  for (auto done = false; !done;) {
+    auto step = type_iter.Next();
+
+    using Step = SemIR::TypeIterator::Step;
+    CARBON_KIND_SWITCH(step.any) {
+      case CARBON_KIND(Step::ClassStart start): {
+        auto inst_id =
+            context.classes().Get(start.class_id).first_owning_decl_id;
+        if (IsSameLibrary(context, inst_id)) {
+          return true;
+        }
+        break;
+      }
+      case CARBON_KIND(Step::ClassStartOnly start): {
+        auto inst_id =
+            context.classes().Get(start.class_id).first_owning_decl_id;
+        if (IsSameLibrary(context, inst_id)) {
+          return true;
+        }
+        break;
+      }
+      case CARBON_KIND(Step::ConcreteType type): {
+        // These are found in a specific when a `GenericClass`, a
+        // `GenericInterface` or a `GenericNamedConstraint` appears. The generic
+        // instruction itself is evaluated to a callable StructValue in the
+        // type, but the specific also contains the callable's type which is one
+        // of these.
+        CARBON_KIND_SWITCH(context.types().GetAsInst(type.type_id)) {
+          case CARBON_KIND(SemIR::ParameterizedClassType param_class_type): {
+            auto class_id = param_class_type.class_id;
+            auto inst_id = context.classes().Get(class_id).first_owning_decl_id;
+            if (IsSameLibrary(context, inst_id)) {
+              return true;
+            }
+            break;
+          }
+          case CARBON_KIND(SemIR::GenericInterfaceType interface_type): {
+            auto interface_id = interface_type.interface_id;
+            auto inst_id =
+                context.interfaces().Get(interface_id).first_owning_decl_id;
+            if (IsSameLibrary(context, inst_id)) {
+              return true;
+            }
+            break;
+          }
+          case CARBON_KIND(SemIR::GenericNamedConstraintType constraint_type): {
+            auto constraint_id = constraint_type.named_constraint_id;
+            auto inst_id = context.named_constraints()
+                               .Get(constraint_id)
+                               .first_owning_decl_id;
+            if (IsSameLibrary(context, inst_id)) {
+              return true;
+            }
+            break;
+          }
+          default:
+            break;
+        }
+        break;
+      }
+
+      case CARBON_KIND(Step::Done _): {
+        done = true;
+        break;
+      }
+
+      default:
+        break;
+    }
+  }
+
+  CARBON_DIAGNOSTIC(ImplIsOrphan, Error,
+                    "orphan `impl` found; something in the self-type or "
+                    "constraint must be defined in the same file");
+  context.emitter().Emit(impl.latest_decl_id, ImplIsOrphan);
+  return false;
+}
+
 // The type structure each non-final `impl` must differ from all other non-final
-// `impl` for the same interface visible from the file.
+// `impl` for the same interface visible from the file. However, if the `impl`s
+// are associated with the same match_first block, then they are allowed to have
+// the same type structure.
 //
 // Returns true if an error was diagnosed.
-static auto DiagnoseNonFinalImplsWithSameTypeStructure(Context& context,
-                                                       const ImplInfo& impl_a,
-                                                       const ImplInfo& impl_b)
-    -> bool {
-  if (impl_a.type_structure == impl_b.type_structure) {
+static auto DiagnoseNonFinalImplsWithSameTypeStructureOutsideMatchFirst(
+    Context& context, const ImplInfo& impl_a, const ImplInfo& impl_b) -> bool {
+  if (impl_a.type_structure == impl_b.type_structure &&
+      !(impl_a.match_first_id.has_value() &&
+        impl_a.match_first_id == impl_b.match_first_id)) {
     CARBON_DIAGNOSTIC(ImplNonFinalSameTypeStructure, Error,
                       "found non-final `impl` with the same type "
                       "structure as another non-final `impl`");
     auto builder = context.emitter().Build(impl_b.latest_decl_id,
                                            ImplNonFinalSameTypeStructure);
-    CARBON_DIAGNOSTIC(ImplNonFinalSameTypeStructureNote, Note,
-                      "other `impl` here");
-    builder.Note(impl_a.latest_decl_id, ImplNonFinalSameTypeStructureNote);
+    CARBON_DIAGNOSTIC_LABEL(ImplNonFinalSameTypeStructureNote,
+                            "other `impl` here");
+    builder.Attach(impl_a.latest_decl_id, ImplNonFinalSameTypeStructureNote);
     builder.Emit();
     return true;
   }
@@ -155,10 +280,10 @@ static auto DiagnoseUnmatchableNonFinalImplWithFinalImpl(Context& context,
                         "`impl` will never be used");
       auto builder = context.emitter().Build(query_impl.latest_decl_id,
                                              ImplFinalOverlapsNonFinal);
-      CARBON_DIAGNOSTIC(
-          ImplFinalOverlapsNonFinalNote, Note,
+      CARBON_DIAGNOSTIC_LABEL(
+          ImplFinalOverlapsNonFinalNote,
           "`final impl` declared here would always be used instead");
-      builder.Note(final_impl.latest_decl_id, ImplFinalOverlapsNonFinalNote);
+      builder.Attach(final_impl.latest_decl_id, ImplFinalOverlapsNonFinalNote);
       builder.Emit();
       return true;
     }
@@ -186,17 +311,17 @@ static auto DiagnoseFinalImplsOverlapInDifferentFiles(Context& context,
     CARBON_DIAGNOSTIC(
         FinalImplOverlapsDifferentFile, Error,
         "`final impl` overlaps with `final impl` from another file");
-    CARBON_DIAGNOSTIC(FinalImplOverlapsDifferentFileNote, Note,
-                      "imported `final impl` here");
+    CARBON_DIAGNOSTIC_LABEL(FinalImplOverlapsDifferentFileNote,
+                            "imported `final impl` here");
     if (impl_a.is_local) {
       auto builder = context.emitter().Build(impl_a.latest_decl_id,
                                              FinalImplOverlapsDifferentFile);
-      builder.Note(impl_b.latest_decl_id, FinalImplOverlapsDifferentFileNote);
+      builder.Attach(impl_b.latest_decl_id, FinalImplOverlapsDifferentFileNote);
       builder.Emit();
     } else {
       auto builder = context.emitter().Build(impl_b.latest_decl_id,
                                              FinalImplOverlapsDifferentFile);
-      builder.Note(impl_a.latest_decl_id, FinalImplOverlapsDifferentFileNote);
+      builder.Attach(impl_a.latest_decl_id, FinalImplOverlapsDifferentFileNote);
       builder.Emit();
     }
     return true;
@@ -208,23 +333,22 @@ static auto DiagnoseFinalImplsOverlapInDifferentFiles(Context& context,
 // Two final impls in the same file can not overlap in their type
 // structure if they are not in the same match_first block.
 //
-// TODO: Support for match_first needed here when they exist in the
-// toolchain.
-//
 // Returns true if an error was diagnosed.
 static auto DiagnoseFinalImplsOverlapOutsideMatchFirst(Context& context,
                                                        const ImplInfo& impl_a,
                                                        const ImplInfo& impl_b)
     -> bool {
-  if (impl_a.is_local && impl_b.is_local) {
+  if (impl_a.is_local && impl_b.is_local &&
+      !(impl_a.match_first_id.has_value() &&
+        impl_a.match_first_id == impl_b.match_first_id)) {
     CARBON_DIAGNOSTIC(FinalImplOverlapsSameFile, Error,
                       "`final impl` overlaps with `final impl` from same file "
                       "outside a `match_first` block");
     auto builder = context.emitter().Build(impl_b.latest_decl_id,
                                            FinalImplOverlapsSameFile);
-    CARBON_DIAGNOSTIC(FinalImplOverlapsSameFileNote, Note,
-                      "other `final impl` here");
-    builder.Note(impl_a.latest_decl_id, FinalImplOverlapsSameFileNote);
+    CARBON_DIAGNOSTIC_LABEL(FinalImplOverlapsSameFileNote,
+                            "other `final impl` here");
+    builder.Attach(impl_a.latest_decl_id, FinalImplOverlapsSameFileNote);
     builder.Emit();
     return true;
   }
@@ -249,6 +373,8 @@ static auto ValidateImplsForInterface(Context& context,
       // =======================================================================
       DiagnoseFinalImplNotInSameFileAsRootSelfTypeOrInterface(context, impl,
                                                               interface_ir_id);
+    } else if (impl.is_local) {
+      DiagnoseOrphanImpl(context, impl, interface_ir_id);
     }
   }
 
@@ -287,12 +413,14 @@ static auto ValidateImplsForInterface(Context& context,
         // Rules between two non-final impls.
         // =====================================================================
         if (!did_diagnose_non_final_impls_with_same_type_structure) {
-          // Two impls in separate files will need to have some different
+          // Two impls in separate libraries will need to have some different
           // concrete element in their type structure, as enforced by the orphan
-          // rule. So we don't need to check against non-local impls.
-          if (impl_a.is_local && impl_b.is_local) {
-            if (DiagnoseNonFinalImplsWithSameTypeStructure(context, impl_a,
-                                                           impl_b)) {
+          // rule. So we only need to check when they are in the same library,
+          // but possibly different files, if one is in the api and one in the
+          // impl file.
+          if (impl_a.library_id == impl_b.library_id) {
+            if (DiagnoseNonFinalImplsWithSameTypeStructureOutsideMatchFirst(
+                    context, impl_a, impl_b)) {
               // The same final `impl_a` may overlap with multiple `impl_b`s,
               // and we want to diagnose each `impl_b`.
               did_diagnose_non_final_impls_with_same_type_structure = true;
@@ -358,7 +486,7 @@ static auto ImportFinalImplsWithImplInFile(Context& context) -> void {
       continue;
     }
     auto impl_import_ir_id = GetIRId(context, impl.first_owning_decl_id);
-    if (impl_import_ir_id.has_value()) {
+    if (impl_import_ir_id != SemIR::ImportIRId::Local) {
       // Only import `impl`s of interfaces for which there is a local `impl` of
       // that that interface.
       continue;
@@ -366,12 +494,22 @@ static auto ImportFinalImplsWithImplInFile(Context& context) -> void {
 
     auto interface_id = impl.interface.interface_id;
     const auto& interface = context.interfaces().Get(interface_id);
-    auto import_ir_id = GetIRId(context, interface.first_owning_decl_id);
-    if (!import_ir_id.has_value()) {
+    if (!interface.first_owning_decl_id.has_value()) {
+      continue;
+    }
+    const auto& import_ir_inst =
+        GetCanonicalImportIRInst(context, interface.first_owning_decl_id);
+    if (import_ir_inst.ir_id() == SemIR::ImportIRId::Local) {
       continue;
     }
     interfaces_to_import.push_back(
-        {.ir_id = import_ir_id, .interface_id = interface_id});
+        {.ir_id = import_ir_inst.ir_id(),
+         .interface_id =
+             context.import_irs()
+                 .Get(import_ir_inst.ir_id())
+                 .sem_ir->insts()
+                 .GetAs<SemIR::InterfaceDecl>(import_ir_inst.inst_id())
+                 .interface_id});
   }
 
   llvm::sort(interfaces_to_import);

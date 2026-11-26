@@ -6,34 +6,55 @@
 #define CARBON_TOOLCHAIN_CHECK_OPERATOR_H_
 
 #include "toolchain/check/context.h"
+#include "toolchain/check/core_identifier.h"
 #include "toolchain/parse/node_ids.h"
 #include "toolchain/sem_ir/ids.h"
 
 namespace Carbon::Check {
 
 struct Operator {
-  llvm::StringLiteral interface_name;
+  CoreIdentifier interface_name;
   llvm::ArrayRef<SemIR::InstId> interface_args_ref = {};
-  llvm::StringLiteral op_name = "Op";
+  CoreIdentifier op_name = CoreIdentifier::Op;
 };
 
 // Checks and builds SemIR for a unary operator expression. For example,
-// `*operand` or `operand*`. If specified, `missing_impl_diagnoser` is used to
-// build a custom error diagnostic for the case where impl lookup for the
-// operator fails.
-auto BuildUnaryOperator(
-    Context& context, SemIR::LocId loc_id, Operator op,
-    SemIR::InstId operand_id,
-    MakeDiagnosticBuilderFn missing_impl_diagnoser = nullptr) -> SemIR::InstId;
+// `*operand` or `operand*`.
+//
+// On failure, an ErrorInst is returned and a diagnostic is produced unless
+// `diagnose` is false. It is incorrect to specify `diagnose` as false if the
+// resulting ErrorInst may appear in the produced SemIR.
+//
+// If specified, `missing_impl_diagnostic` builds the diagnostic for a failed
+// impl lookup for the operator in place of the generic missing-impl
+// diagnostic, for a caller that can describe the failure in terms of its own
+// operation, such as a conversion.
+auto BuildUnaryOperator(Context& context, SemIR::LocId loc_id, Operator op,
+                        SemIR::InstId operand_id, bool diagnose = true,
+                        Diagnoser missing_impl_diagnostic = nullptr)
+    -> SemIR::InstId;
 
 // Checks and builds SemIR for a binary operator expression. For example,
-// `lhs_id * rhs_id`. If specified, `missing_impl_diagnoser` is used to build a
-// custom error diagnostic for the case where impl lookup for the operator
-// fails.
-auto BuildBinaryOperator(
-    Context& context, SemIR::LocId loc_id, Operator op, SemIR::InstId lhs_id,
-    SemIR::InstId rhs_id,
-    MakeDiagnosticBuilderFn missing_impl_diagnoser = nullptr) -> SemIR::InstId;
+// `lhs_id * rhs_id`.
+//
+// // On failure, an ErrorInst is returned and a diagnostic is produced unless
+// `diagnose` is false. It is incorrect to specify `diagnose` as false if the
+// resulting ErrorInst may appear in the produced SemIR.
+//
+// If specified, `missing_impl_diagnostic` builds the diagnostic for a failed
+// impl lookup for the operator in place of the generic missing-impl
+// diagnostic, for a caller that can describe the failure in terms of its own
+// operation, such as a conversion.
+auto BuildBinaryOperator(Context& context, SemIR::LocId loc_id, Operator op,
+                         SemIR::InstId lhs_id, SemIR::InstId rhs_id,
+                         bool diagnose = true,
+                         Diagnoser missing_impl_diagnostic = nullptr)
+    -> SemIR::InstId;
+
+// Builds `<object>.(Destroy.SelfDestruct)()`, converting adapters to their
+// underlying types in the process.
+auto BuildSelfDestructCall(Context& context, SemIR::InstId object_id)
+    -> SemIR::InstId;
 
 }  // namespace Carbon::Check
 

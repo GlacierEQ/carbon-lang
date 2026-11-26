@@ -8,6 +8,7 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/StringRef.h"
 #include "toolchain/check/context.h"
+#include "toolchain/check/core_identifier.h"
 #include "toolchain/sem_ir/ids.h"
 
 namespace Carbon::Check {
@@ -19,6 +20,9 @@ struct LookupScope {
   // The specific for the name scope, or `None` if the name scope is not
   // defined by a generic or we should perform lookup into the generic itself.
   SemIR::SpecificId specific_id;
+  // The self-type where lookup is happening when the lookup is for a member
+  // access.
+  SemIR::ConstantId self_const_id;
 };
 
 // A result produced by name lookup.
@@ -29,6 +33,11 @@ struct LookupResult {
 
   // The result from the lookup in the scope.
   SemIR::ScopeLookupResult scope_result;
+
+  // If the result was found in a lexical scope, the index of that scope.
+  // `None` if the result was found in a non-lexical scope, such as a namespace
+  // or class, or wasn't found.
+  ScopeIndex lexical_scope_index = ScopeIndex::None;
 };
 
 // Information about an access.
@@ -60,6 +69,21 @@ auto LookupUnqualifiedName(Context& context, SemIR::LocId loc_id,
                            SemIR::NameId name_id, bool required = true)
     -> LookupResult;
 
+// Prepares the result of a name lookup to be used as an expression in the
+// current scope. Name lookup doesn't check or build access to non-constant
+// entities; callers that use the result as a value should call this first.
+//
+// If the result names a non-constant entity, checks that it can be referenced
+// from the current position and, if needed, replaces the target with an
+// instruction that accesses it, such as a `GlobalRef` for a global binding.
+//
+// Returns `true` if the lookup result is usable, `false` if an error has been
+// diagnosed by either name lookup or by this function and no name reference
+// should be built.
+auto TryGetLookupResultInCurrentScope(Context& context, SemIR::LocId loc_id,
+                                      SemIR::NameId name_id,
+                                      LookupResult& result) -> bool;
+
 // Performs a name lookup in a specified scope, returning the referenced
 // `InstId`. Does not look into extended scopes. Returns `InstId::None` if the
 // name is not found.
@@ -77,11 +101,30 @@ auto LookupNameInExactScope(Context& context, SemIR::LocId loc_id,
                             bool is_being_declared = false)
     -> SemIR::ScopeLookupResult;
 
-// Appends the lookup scopes corresponding to `base_const_id` to `*scopes`.
+// Appends the lookup scopes corresponding to `lookup_const_id` to `*scopes`.
+//
+// The `self_type_const_id` is the self-type that we are looking for a name in,
+// and which is passed through to extended scopes. It may be a facet or a value
+// of type `type`. Some extended scopes have a symbolic `Self` internally which
+// needs to know the self-type in order to produce a correct specific scope in
+// the result.
+//
+// When `extended_scope` is true, it indicates the scopes are being added from
+// an `extend` relationship to another scope. The extended scopes are required
+// to be complete when that relationship is established, and should not be
+// checked again in this call. This prevents a dependency on a name lookup into
+// an interface/constraint on a nested extended scope being complete, as that
+// introduces a symbolic dependency on `Self` which is incorrect from outside
+// the interface/constraint.
+//
 // Returns `false` if not a scope. On invalid scopes, prints a diagnostic, but
-// still updates `*scopes` and returns `true`.
+// still updates `*scopes` and returns `true`. Note that this means callers
+// should check if `LookupScope::name_scope_id` has a value before using
+// elements of `scopes`, even when `true` is returned.
 auto AppendLookupScopesForConstant(Context& context, SemIR::LocId loc_id,
-                                   SemIR::ConstantId base_const_id,
+                                   SemIR::ConstantId lookup_const_id,
+                                   SemIR::ConstantId self_type_const_id,
+                                   bool extended_scope,
                                    llvm::SmallVector<LookupScope>* scopes)
     -> bool;
 
@@ -94,10 +137,25 @@ auto LookupQualifiedName(Context& context, SemIR::LocId loc_id,
                          std::optional<AccessInfo> access_info = std::nullopt)
     -> LookupResult;
 
-// Returns the `InstId` corresponding to a name in the core package, or
-// BuiltinErrorInst if not found.
+// Returns the `InstId` corresponding to a qualified name in the `Core` package,
+// or BuiltinErrorInst if not found.
 auto LookupNameInCore(Context& context, SemIR::LocId loc_id,
-                      llvm::StringRef name) -> SemIR::InstId;
+                      llvm::ArrayRef<CoreIdentifier> qualifiers)
+    -> SemIR::InstId;
+
+// Returns the `InstId` corresponding to a name in the `Core`, or
+// BuiltinErrorInst if not found.
+inline auto LookupNameInCore(Context& context, SemIR::LocId loc_id,
+                             CoreIdentifier identifier) -> SemIR::InstId {
+  return LookupNameInCore(context, loc_id, llvm::ArrayRef{identifier});
+}
+
+// Checks whether a name is accessible in the given access context. Produces a
+// diagnostic if not.
+auto CheckAccess(Context& context, SemIR::LocId loc_id,
+                 SemIR::LocId member_loc_id, SemIR::NameId name_id,
+                 SemIR::AccessKind access_kind, bool is_parent_access,
+                 AccessInfo access_info) -> void;
 
 // Prints a diagnostic for a duplicate name.
 auto DiagnoseDuplicateName(Context& context, SemIR::NameId name_id,

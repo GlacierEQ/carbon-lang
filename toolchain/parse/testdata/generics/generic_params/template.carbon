@@ -8,19 +8,82 @@
 // TIP: To dump output, run:
 // TIP:   bazel run //toolchain/testing:file_test -- --dump_output --file_tests=toolchain/parse/testdata/generics/generic_params/template.carbon
 
-fn foo(template a:! i32);
+// --- basic.carbon
 
-// CHECK:STDOUT: - filename: template.carbon
-// CHECK:STDOUT:   parse_tree: [
-// CHECK:STDOUT:     {kind: 'FileStart', text: ''},
-// CHECK:STDOUT:       {kind: 'FunctionIntroducer', text: 'fn'},
-// CHECK:STDOUT:       {kind: 'IdentifierNameBeforeParams', text: 'foo'},
-// CHECK:STDOUT:         {kind: 'ExplicitParamListStart', text: '('},
-// CHECK:STDOUT:             {kind: 'IdentifierNameNotBeforeParams', text: 'a'},
-// CHECK:STDOUT:           {kind: 'TemplateBindingName', text: 'template', subtree_size: 2},
-// CHECK:STDOUT:           {kind: 'IntTypeLiteral', text: 'i32'},
-// CHECK:STDOUT:         {kind: 'CompileTimeBindingPattern', text: ':!', subtree_size: 4},
-// CHECK:STDOUT:       {kind: 'ExplicitParamList', text: ')', subtree_size: 6},
-// CHECK:STDOUT:     {kind: 'FunctionDecl', text: ';', subtree_size: 9},
-// CHECK:STDOUT:     {kind: 'FileEnd', text: ''},
-// CHECK:STDOUT:   ]
+fn foo(template a: i32);
+
+// --- fail_template_ref.carbon
+
+// CHECK:STDERR:        ╭─┤ fail_template_ref.carbon:[[@LINE+7]]:17
+// CHECK:STDERR: ->     │ fn foo(template ref a: i32);
+// CHECK:STDERR:        ·                 ━┳━
+// CHECK:STDERR:        ·                  ┗━━┫ error: `ref` is only allowed on a runtime binding
+// CHECK:STDERR:        ·                     ┃        [ExpectedRuntimeBindingPatternAfterRef]
+// CHECK:STDERR:        ╰────
+// CHECK:STDERR:
+fn foo(template ref a: i32);
+
+// CHECK:STDERR:        ╭─┤ fail_template_ref.carbon:[[@LINE+7]]:17
+// CHECK:STDERR: ->     │ fn foo(template ref a: i32);
+// CHECK:STDERR:        ·                 ━┳━
+// CHECK:STDERR:        ·                  ┗━━┫ error: `ref` is only allowed on a runtime binding
+// CHECK:STDERR:        ·                     ┃        [ExpectedRuntimeBindingPatternAfterRef]
+// CHECK:STDERR:        ╰────
+// CHECK:STDERR:
+fn foo(template ref a: i32);
+
+// CHECK:STDERR:        ╭─┤ fail_template_ref.carbon:[[@LINE+6]]:11
+// CHECK:STDERR: ->     │ fn foo(ref template a: i32);
+// CHECK:STDERR:        ·           ┳
+// CHECK:STDERR:        ·           ┗━━┫ error: expected name in binding pattern [ExpectedBindingPattern]
+// CHECK:STDERR:        ╰────
+// CHECK:STDERR:
+fn foo(ref template a: i32);
+
+// CHECK:STDOUT: - filename: basic.carbon
+// CHECK:STDOUT:   ╭─FileStart ''
+// CHECK:STDOUT:   │ ╭─FunctionIntroducer 'fn'
+// CHECK:STDOUT:   │ ├─IdentifierNameMaybeBeforeSignature 'foo'
+// CHECK:STDOUT:   │ │ ╭─ExplicitParamListStart '('
+// CHECK:STDOUT:   │ │ │   ╭─IdentifierNameNotBeforeSignature 'a'
+// CHECK:STDOUT:   │ │ │ ╭─TemplateBindingName 'template'
+// CHECK:STDOUT:   │ │ │ ├─CompileTimeBindingPatternTypeStart ':'
+// CHECK:STDOUT:   │ │ │ ├─IntTypeLiteral 'i32'
+// CHECK:STDOUT:   │ │ ├─CompileTimeBindingPattern ':'
+// CHECK:STDOUT:   │ ├─ExplicitParamList ')'
+// CHECK:STDOUT:   ├─FunctionDecl ';'
+// CHECK:STDOUT:   ├─FileEnd ''
+// CHECK:STDOUT:   (root)
+// CHECK:STDOUT: - filename: fail_template_ref.carbon
+// CHECK:STDOUT:   ╭─FileStart ''
+// CHECK:STDOUT:   │ ╭─FunctionIntroducer 'fn'
+// CHECK:STDOUT:   │ ├─IdentifierNameMaybeBeforeSignature 'foo'
+// CHECK:STDOUT:   │ │ ╭─ExplicitParamListStart '('
+// CHECK:STDOUT:   │ │ │   ╭─IdentifierNameNotBeforeSignature 'a'
+// CHECK:STDOUT:   │ │ │ ╭─TemplateBindingName 'template'
+// CHECK:STDOUT:   │ │ │ ├─CompileTimeBindingPatternTypeStart ':' has_error
+// CHECK:STDOUT:   │ │ │ ├─IntTypeLiteral 'i32'
+// CHECK:STDOUT:   │ │ ├─CompileTimeBindingPattern ':' has_error
+// CHECK:STDOUT:   │ ├─ExplicitParamList ')' has_error
+// CHECK:STDOUT:   ├─FunctionDecl ';'
+// CHECK:STDOUT:   │ ╭─FunctionIntroducer 'fn'
+// CHECK:STDOUT:   │ ├─IdentifierNameMaybeBeforeSignature 'foo'
+// CHECK:STDOUT:   │ │ ╭─ExplicitParamListStart '('
+// CHECK:STDOUT:   │ │ │   ╭─IdentifierNameNotBeforeSignature 'a'
+// CHECK:STDOUT:   │ │ │ ╭─TemplateBindingName 'template'
+// CHECK:STDOUT:   │ │ │ ├─CompileTimeBindingPatternTypeStart ':' has_error
+// CHECK:STDOUT:   │ │ │ ├─IntTypeLiteral 'i32'
+// CHECK:STDOUT:   │ │ ├─CompileTimeBindingPattern ':' has_error
+// CHECK:STDOUT:   │ ├─ExplicitParamList ')' has_error
+// CHECK:STDOUT:   ├─FunctionDecl ';'
+// CHECK:STDOUT:   │ ╭─FunctionIntroducer 'fn'
+// CHECK:STDOUT:   │ ├─IdentifierNameMaybeBeforeSignature 'foo'
+// CHECK:STDOUT:   │ │ ╭─ExplicitParamListStart '('
+// CHECK:STDOUT:   │ │ │ ╭─IdentifierNameNotBeforeSignature 'template' has_error
+// CHECK:STDOUT:   │ │ │ ├─InvalidParse 'template' has_error
+// CHECK:STDOUT:   │ │ │ ├─InvalidParse 'template' has_error
+// CHECK:STDOUT:   │ │ ├─LetBindingPattern 'ref' has_error
+// CHECK:STDOUT:   │ ├─ExplicitParamList ')' has_error
+// CHECK:STDOUT:   ├─FunctionDecl ';'
+// CHECK:STDOUT:   ├─FileEnd ''
+// CHECK:STDOUT:   (root)

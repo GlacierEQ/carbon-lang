@@ -4,6 +4,7 @@
 
 #include "toolchain/sem_ir/constant.h"
 
+#include "toolchain/base/value_store_impl.h"
 #include "toolchain/sem_ir/file.h"
 
 namespace Carbon::SemIR {
@@ -36,10 +37,15 @@ auto ConstantStore::GetOrAdd(Inst inst, ConstantDependence dependence)
   return result.value();
 }
 
-auto GetInstWithConstantValue(const SemIR::File& file,
-                              SemIR::ConstantId const_id) -> SemIR::InstId {
+auto ConstantStore::Get(Inst inst) const -> ConstantId {
+  auto result = map_.Lookup(inst);
+  CARBON_CHECK(result);
+  return result.value();
+}
+
+auto GetInstWithConstantValue(const File& file, ConstantId const_id) -> InstId {
   if (!const_id.has_value() || !const_id.is_constant()) {
-    return SemIR::InstId::None;
+    return InstId::None;
   }
 
   // For concrete constants, the corresponding instruction has the desired
@@ -63,4 +69,29 @@ auto GetInstWithConstantValue(const SemIR::File& file,
   return file.inst_blocks().Get(block)[symbolic_const.index.index()];
 }
 
+auto ConstantValueStore::OutputYaml(bool include_singletons) const
+    -> Yaml::OutputMapping {
+  return Yaml::OutputMapping([&, include_singletons](
+                                 Yaml::OutputMapping::Map map) {
+    map.Add("values", Yaml::OutputMapping([&](Yaml::OutputMapping::Map map) {
+              for (auto [id, value] : values_.enumerate()) {
+                if (!include_singletons && IsSingletonInstId(id)) {
+                  continue;
+                }
+                if (!value.has_value() || value.is_constant()) {
+                  map.Add(PrintToString(id), Yaml::OutputScalar(value));
+                }
+              }
+            }));
+    map.Add("symbolic_constants", symbolic_constants_.OutputYaml());
+  });
+}
+
 }  // namespace Carbon::SemIR
+
+namespace Carbon {
+template class ValueStore<SemIR::InstId, SemIR::ConstantId,
+                          Tag<SemIR::CheckIRId>>;
+template class ValueStore<SemIR::ConstantId::SymbolicId,
+                          SemIR::SymbolicConstant, Tag<SemIR::CheckIRId>>;
+}  // namespace Carbon

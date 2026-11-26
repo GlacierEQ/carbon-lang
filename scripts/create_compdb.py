@@ -1,4 +1,9 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+
+# /// script
+# requires-python = ">=3.12"
+# ///
+
 
 """Create a compilation database for Clang tools like `clangd`.
 
@@ -24,14 +29,77 @@ SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 """
 
 import argparse
+import json
+import os
+import pathlib
 import subprocess
 import sys
+from typing import Any, Dict
 
 import scripts_utils
 
+_CPP_EXTENSIONS = {
+    ".c",
+    ".cc",
+    ".cpp",
+    ".cxx",
+    ".c++",
+    ".C",
+    ".h",
+    ".hpp",
+    ".hxx",
+    ".h++",
+    ".hh",
+    ".H",
+    ".inc",
+    ".def",
+    ".ipp",
+    ".s",
+    ".S",
+    ".asm",
+}
+
+
+def _is_cpp_source_or_header(path: pathlib.Path) -> bool:
+    """Returns True if path is a C/C++/Assembly source or header file."""
+    if path.suffix:
+        return path.suffix in _CPP_EXTENSIONS
+    # Extensionless files (e.g. C++ standard library headers like <vector>,
+    # <string>, or CUDA/OpenMP wrappers) are headers only if located within an
+    # include directory.
+    return "include" in path.parts
+
+
+def _filter_compile_commands(
+    compdb_path: str = "compile_commands.json",
+) -> None:
+    """Removes non-source/non-header entries from compile_commands.json."""
+    if not os.path.exists(compdb_path):
+        return
+    with open(compdb_path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+
+    filtered = [
+        entry
+        for entry in data
+        if _is_cpp_source_or_header(pathlib.Path(entry.get("file", "")))
+    ]
+    removed_count = len(data) - len(filtered)
+    if removed_count > 0:
+        print(
+            f"Filtered out {removed_count} non-source/non-header entries "
+            f"from {compdb_path}."
+        )
+        with open(compdb_path, "w", encoding="utf-8") as f:
+            json.dump(filtered, f, separators=(",", ":"))
+            f.write("\n")
+
 
 def _build_generated_files(
-    bazel: str, logtostderr: bool, dump_files: bool
+    bazel: str,
+    logtostderr: bool,
+    dump_files: bool,
+    extra_bazel_flags: list[str] = [],
 ) -> None:
     print("Building the generated files so that tools can find them...")
 
@@ -39,8 +107,8 @@ def _build_generated_files(
     # files but aren't classified as "generated file".
     kinds_query = (
         "filter("
-        ' ".*\\.(h|cpp|cc|c|cxx|def|inc)$",'
-        ' kind("(generated file|generate_llvm_tools_def|manifest_as_cpp)",'
+        ' ".*\\.(h|hpp|hxx|cpp|cc|c|cxx|def|inc|s|S)$",'
+        ' kind("(.*generate.*|manifest_as_cpp)",'
         # tree_sitter is excluded here because it causes the query to failure on
         # `@platforms`.
         "      deps(//... except //utils/tree_sitter/...))"
@@ -50,7 +118,9 @@ def _build_generated_files(
     if not logtostderr:
         log_to = subprocess.DEVNULL
     generated_file_labels = subprocess.check_output(
-        [bazel, "query", "--keep_going", "--output=label", kinds_query],
+        [bazel, "query"]
+        + extra_bazel_flags
+        + ["--keep_going", "--output=label", kinds_query],
         stderr=log_to,
         encoding="utf-8",
     ).splitlines()
@@ -64,9 +134,33 @@ def _build_generated_files(
     # fail in case there are build errors in the client, and just warn the user
     # that they may be missing generated files.
     subprocess.check_call(
-        [bazel, "build", "--keep_going", "--remote_download_outputs=toplevel"]
+        [bazel, "build"]
+        + extra_bazel_flags
+        + ["--keep_going", "--remote_download_outputs=toplevel"]
         + generated_file_labels
+        # We also need the Bazel C++ runfiles that aren't "generated", but are
+        # not linked into place until built.
+        + ["@bazel_tools//tools/cpp/runfiles:runfiles"]
+        # Also include any deps that require `_virtual_includes` to be fully
+        # populated through a special C++ rule.
+        + ["//scripts:deps_for_clangd_tidy"],
     )
+
+
+def _get_config_for_entry(entry: Dict[str, Any]) -> str:
+    """Returns the configuration for a compile command entry."""
+    arguments = entry.get("arguments")
+
+    # Only handle files where the object file argument is easily found as
+    # the last argument, which matches the expected structure from Bazel.
+    if not arguments or len(arguments) < 2 or arguments[-2] != "-o":
+        return "unknown"
+    obj_file = arguments[-1]
+
+    # The configuration is the name of the subdirectory of `bazel-out`.
+    if not obj_file.startswith("bazel-out/"):
+        return "unknown"
+    return str(obj_file.split("/")[1])
 
 
 def main() -> None:
@@ -84,18 +178,41 @@ def main() -> None:
         action="store_true",
         help="Dumps the full list of generated files (default: False)",
     )
+    parser.add_argument(
+        "--extra-bazel-flag",
+        action="append",
+        default=[],
+        help=(
+            "Extra flag to pass to Bazel invocations, may be specified more "
+            "than once"
+        ),
+    )
 
     args = parser.parse_args()
     scripts_utils.chdir_repo_root()
     bazel = scripts_utils.locate_bazel()
 
-    _build_generated_files(bazel, args.alsologtostderr, args.dump_files)
-
-    print(
-        "Generating compile_commands.json (may take a few minutes)...",
-        flush=True,
+    _build_generated_files(
+        bazel, args.alsologtostderr, args.dump_files, args.extra_bazel_flag
     )
-    subprocess.run([bazel, "run", "@hedron_compile_commands//:refresh_all"])
+
+    print("Generating compile_commands.json...", flush=True)
+    subprocess.run(
+        [
+            bazel,
+            "run",
+        ]
+        + args.extra_bazel_flag
+        + [
+            "//:generate_compile_commands",
+            "--",
+            "//... except attr(tags, '\\bmanual\\b', //...) "
+            "+ //utils/tree_sitter:test_runner",
+        ]
+        + [f"--extra_aquery_arg={arg}" for arg in args.extra_bazel_flag]
+    )
+
+    _filter_compile_commands()
 
 
 if __name__ == "__main__":

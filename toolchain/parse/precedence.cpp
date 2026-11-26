@@ -30,7 +30,8 @@ struct PrecedenceGroup::OperatorPriorityTable {
         {Additive, Modulo, BitwiseAnd, BitwiseOr, BitwiseXor, BitShift},
         {Relational, Where});
     MarkHigherThan({Relational, LogicalPrefix}, {LogicalAnd, LogicalOr});
-    MarkHigherThan({As, LogicalAnd, LogicalOr, Where}, {If});
+    MarkHigherThan({As, LogicalAnd, LogicalOr, Where}, {Ref});
+    MarkHigherThan({Ref}, {If});
     MarkHigherThan({If}, {Assignment});
     MarkHigherThan({Assignment, IncrementDecrement}, {Lowest});
 
@@ -148,6 +149,7 @@ auto PrecedenceGroup::ForLeading(Lex::TokenKind kind)
   switch (kind) {
     case Lex::TokenKind::Star:
     case Lex::TokenKind::Amp:
+    case Lex::TokenKind::Expand:
       return PrecedenceGroup(TermPrefix);
 
     case Lex::TokenKind::Not:
@@ -165,6 +167,9 @@ auto PrecedenceGroup::ForLeading(Lex::TokenKind kind)
 
     case Lex::TokenKind::If:
       return PrecedenceGroup(If);
+
+    case Lex::TokenKind::Ref:
+      return PrecedenceGroup(Ref);
 
     case Lex::TokenKind::Const:
     case Lex::TokenKind::Partial:
@@ -245,6 +250,7 @@ auto PrecedenceGroup::ForTrailing(Lex::TokenKind kind, bool infix)
 
     // Prefix-only operators.
     case Lex::TokenKind::Const:
+    case Lex::TokenKind::Expand:
     case Lex::TokenKind::MinusMinus:
     case Lex::TokenKind::Not:
     case Lex::TokenKind::Partial:
@@ -258,7 +264,6 @@ auto PrecedenceGroup::ForTrailing(Lex::TokenKind kind, bool infix)
     case Lex::TokenKind::TildeEqual:
     case Lex::TokenKind::Exclaim:
     case Lex::TokenKind::LessGreater:
-    case Lex::TokenKind::Question:
     case Lex::TokenKind::Colon:
       break;
 

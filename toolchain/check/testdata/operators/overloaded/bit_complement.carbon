@@ -19,7 +19,7 @@ package User;
 class C {};
 
 impl C as Core.BitComplement where .Result = C {
-  fn Op[self: C]() -> C {
+  fn Op(unused self: C) -> C {
     return {};
   }
 }
@@ -30,30 +30,27 @@ fn TestOp(a: C) -> C {
   //@dump-sem-ir-end
 }
 
-// CHECK:STDOUT: --- bit_complement.carbon
+// CHECK:STDOUT: --- bit_complement.carbon = $bit_complement
 // CHECK:STDOUT:
 // CHECK:STDOUT: constants {
+// CHECK:STDOUT:   type: type = facet_type <type> [concrete]
 // CHECK:STDOUT:   %C: type = class_type @C [concrete]
 // CHECK:STDOUT:   %BitComplement.type: type = facet_type <@BitComplement> [concrete]
-// CHECK:STDOUT:   %BitComplement.Op.type: type = fn_type @BitComplement.Op [concrete]
-// CHECK:STDOUT:   %BitComplement.impl_witness: <witness> = impl_witness file.%BitComplement.impl_witness_table [concrete]
+// CHECK:STDOUT:   %BitComplement.impl_witness: <witness> = impl_witness @C.as.BitComplement.impl.%BitComplement.impl_witness_table [concrete]
 // CHECK:STDOUT:   %C.as.BitComplement.impl.Op.type: type = fn_type @C.as.BitComplement.impl.Op [concrete]
 // CHECK:STDOUT:   %C.as.BitComplement.impl.Op: %C.as.BitComplement.impl.Op.type = struct_value () [concrete]
-// CHECK:STDOUT:   %BitComplement.facet.c4c: %BitComplement.type = facet_value %C, (%BitComplement.impl_witness) [concrete]
-// CHECK:STDOUT:   %.18b: type = fn_type_with_self_type %BitComplement.Op.type, %BitComplement.facet.c4c [concrete]
+// CHECK:STDOUT:   %BitComplement.facet.ce7: %BitComplement.type = facet_value %C, (%BitComplement.impl_witness) [concrete]
+// CHECK:STDOUT:   %BitComplement.WithSelf.Op.type.10d: type = fn_type @BitComplement.WithSelf.Op, @BitComplement.WithSelf(%BitComplement.facet.ce7) [concrete]
+// CHECK:STDOUT:   %.b45: type = fn_type_with_self_type %BitComplement.WithSelf.Op.type.10d, %BitComplement.facet.ce7 [concrete]
 // CHECK:STDOUT: }
 // CHECK:STDOUT:
-// CHECK:STDOUT: imports {
-// CHECK:STDOUT: }
-// CHECK:STDOUT:
-// CHECK:STDOUT: fn @TestOp(%a.param: %C) -> %return.param: %C {
+// CHECK:STDOUT: fn @TestOp(%a.param: %C) -> out %return.param: %C {
 // CHECK:STDOUT: !entry:
 // CHECK:STDOUT:   %a.ref: %C = name_ref a, %a
-// CHECK:STDOUT:   %impl.elem1: %.18b = impl_witness_access constants.%BitComplement.impl_witness, element1 [concrete = constants.%C.as.BitComplement.impl.Op]
+// CHECK:STDOUT:   %impl.elem1: %.b45 = impl_witness_access constants.%BitComplement.impl_witness, element1 [concrete = constants.%C.as.BitComplement.impl.Op]
 // CHECK:STDOUT:   %bound_method: <bound method> = bound_method %a.ref, %impl.elem1
 // CHECK:STDOUT:   <elided>
-// CHECK:STDOUT:   %C.as.BitComplement.impl.Op.call: init %C = call %bound_method(%a.ref) to %.loc27
-// CHECK:STDOUT:   <elided>
-// CHECK:STDOUT:   return %C.as.BitComplement.impl.Op.call to %return
+// CHECK:STDOUT:   %C.as.BitComplement.impl.Op.call: init %C to %.loc27_20.1 = call %bound_method(%a.ref)
+// CHECK:STDOUT:   return %C.as.BitComplement.impl.Op.call to %return.param
 // CHECK:STDOUT: }
 // CHECK:STDOUT:

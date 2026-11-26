@@ -10,10 +10,11 @@
 #include "toolchain/base/shared_value_stores.h"
 #include "toolchain/base/timings.h"
 #include "toolchain/check/diagnostic_emitter.h"
-#include "toolchain/diagnostics/diagnostic_emitter.h"
+#include "toolchain/diagnostics/emitter.h"
 #include "toolchain/parse/tree_and_subtrees.h"
 #include "toolchain/sem_ir/file.h"
 #include "toolchain/sem_ir/ids.h"
+#include "toolchain/sem_ir/inst_namer.h"
 
 namespace Carbon::Check {
 
@@ -27,10 +28,10 @@ struct Unit {
 
   // The unit's SemIR, provided as empty and filled in by CheckParseTrees.
   SemIR::File* sem_ir;
-
-  // Storage for the unit's Clang AST. The unique_ptr should start empty, and
-  // can be assigned as part of checking.
-  std::unique_ptr<clang::ASTUnit>* clang_ast_unit;
+  llvm::LLVMContext* llvm_context;
+  bool is_lowered;
+  // The total number of files.
+  int total_ir_count;
 };
 
 struct CheckParseTreesOptions {
@@ -39,11 +40,6 @@ struct CheckParseTreesOptions {
 
   // Whether to import the prelude.
   bool prelude_import = false;
-
-  // Whether to generate standard `impl`s for types, such as `Core.Destroy`.
-  // This only controls generation of the `impl`; code which expects the `impl`
-  // is expected to fail.
-  bool gen_implicit_type_impls = true;
 
   // If set, enables verbose output.
   llvm::raw_ostream* vlog_stream = nullptr;
@@ -77,6 +73,17 @@ struct CheckParseTreesOptions {
 
   // When dumping raw SemIR, whether to include builtins.
   bool dump_raw_sem_ir_builtins = false;
+
+  // If not empty, a raw SemIR dump should be written to this path in the event
+  // of a crash.
+  llvm::StringRef sem_ir_crash_dump;
+
+  // Whether to use the string form of the fingerprint from mangling instead of
+  // the hash form.
+  bool mangle_string_fingerprint = false;
+
+  // Whether to share a single Clang ASTContext across all files.
+  bool share_cpp_ast = false;
 };
 
 // Checks a group of parse trees. This will use imports to decide the order of
@@ -87,6 +94,8 @@ struct CheckParseTreesOptions {
 auto CheckParseTrees(
     llvm::MutableArrayRef<Unit> units,
     const Parse::GetTreeAndSubtreesStore& tree_and_subtrees_getters,
+    const SemIR::ShortFileNameStore& short_file_names,
+    const SemIR::GetInstNamersStore& inst_namer_getters,
     llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem> fs,
     const CheckParseTreesOptions& options,
     std::shared_ptr<clang::CompilerInvocation> clang_invocation) -> void;

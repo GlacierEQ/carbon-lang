@@ -5,6 +5,9 @@
 #ifndef CARBON_TOOLCHAIN_SEM_IR_INST_NAMER_H_
 #define CARBON_TOOLCHAIN_SEM_IR_INST_NAMER_H_
 
+#include <type_traits>
+#include <vector>
+
 #include "common/type_enum.h"
 #include "llvm/Support/raw_ostream.h"
 #include "toolchain/lex/tokenized_buffer.h"
@@ -13,8 +16,70 @@
 #include "toolchain/sem_ir/ids.h"
 #include "toolchain/sem_ir/inst_categories.h"
 #include "toolchain/sem_ir/inst_fingerprinter.h"
+#include "toolchain/sem_ir/typed_insts.h"
 
 namespace Carbon::SemIR {
+
+// A space in which unique names can be allocated, for use in textual SemIR
+// formatting.
+class TextualNamespace {
+ private:
+  // A result of a name lookup.
+  struct NameResult;
+
+ public:
+  // A name in a namespace, which might be redirected to refer to another name
+  // for disambiguation purposes.
+  class Name {
+   public:
+    explicit Name() : value_(nullptr) {}
+    explicit Name(llvm::StringMap<NameResult>::iterator it,
+                  size_t base_name_size)
+        : value_(&*it), base_name_size_(base_name_size) {}
+
+    explicit operator bool() const { return value_; }
+
+    // Returns the disambiguated name. Note that this is not stable until
+    // all names have been added to the `TextualNamespace`.
+    auto GetFullName() const -> llvm::StringRef;
+
+    // Returns the base name, without any disambiguators.
+    auto GetBaseName() const -> llvm::StringRef;
+
+    auto SetFallback(Name name) -> void { value_->second.fallback = name; }
+
+    auto SetAmbiguous() -> void { value_->second.ambiguous = true; }
+
+   private:
+    llvm::StringMapEntry<NameResult>* value_;
+
+    // The base name length within `value_->first()`.
+    size_t base_name_size_;
+  };
+
+  // Allocates and returns a name, handling ambiguity.
+  auto AllocateName(std::string name) [[clang::lifetimebound]] -> Name {
+    auto size = std::ssize(name);
+    return AllocateNameWithSuffixes(std::move(name), {size});
+  }
+
+  // Allocates and returns a name, handling ambiguity. `full_name` is
+  // expected to be structured as a base name followed by a series of
+  // suffixes that add progressively more disambiguation. `name_sizes[N]`
+  // is the size of the base name plus the first N such suffixes
+  // (so `name_sizes.back()` should be `full_name.size()`).
+  auto AllocateNameWithSuffixes(std::string full_name,
+                                llvm::ArrayRef<ssize_t> name_sizes)
+      [[clang::lifetimebound]] -> Name;
+
+ private:
+  struct NameResult {
+    bool ambiguous = false;
+    Name fallback = Name();
+  };
+
+  llvm::StringMap<NameResult> allocated_;
+};
 
 // Assigns names to instructions, blocks, and scopes in the Semantics IR.
 //
@@ -27,37 +92,83 @@ class InstNamer {
   // int32_t matches the input value size.
   enum class ScopeId : int32_t {
     None = -1,
-    // The three top-level scopes.
+    // The top-level scopes.
     File = 0,
-    Imports = 1,
-    Constants = 2,
+    Generated = 1,
+    Imports = 2,
+    Constants = 3,
     // The first entity scope; see entities in `ScopeIdTypeEnum`.
-    FirstEntityScope = 3,
+    FirstEntityScope = 4,
   };
   static_assert(sizeof(ScopeId) == sizeof(AnyIdBase));
 
+  // A wrapper around InterfaceId for dealing with the interface-with-self scope
+  // nested within the interface entity's scope.
+  struct InterfaceWithSelfId {
+    static constexpr llvm::StringLiteral Label = "interface_with_self";
+    InterfaceId id;
+  };
+  // A wrapper around NamedConstraintId for dealing with the
+  // constraint-with-self scope nested within the constraint entity's scope.
+  struct NamedConstraintWithSelfId {
+    static constexpr llvm::StringLiteral Label = "constraint_with_self";
+    NamedConstraintId id;
+  };
+
   // Entities whose scopes get entries from `ScopeId`.
   using ScopeIdTypeEnum =
-      TypeEnum<AssociatedConstantId, ClassId, VtableId, FunctionId, ImplId,
-               InterfaceId, SpecificInterfaceId>;
+      TypeEnum<AssociatedConstantId, ClassId, CppOverloadSetId, FunctionId,
+               ImplId, InterfaceId, InterfaceWithSelfId, NamedConstraintId,
+               NamedConstraintWithSelfId, ObserveId, RequireImplsId,
+               SpecificInterfaceId, VtableId>;
 
   // Construct the instruction namer, and assign names to all instructions in
-  // the provided file.
-  explicit InstNamer(const File* sem_ir);
+  // the provided file. `*sem_ir` must be complete.
+  explicit InstNamer(const File* sem_ir, int total_ir_count);
 
-  // Returns the scope ID corresponding to an ID of a function, class, or
-  // interface.
+  // Returns the scope ID corresponding to an ID of a function, class,
+  // interface, or named constraint.
   template <typename IdT>
     requires ScopeIdTypeEnum::Contains<IdT>
   auto GetScopeFor(IdT id) const -> ScopeId {
+    int32_t index;
+    if constexpr (std::is_same_v<IdT, ClassId>) {
+      index = sem_ir_->classes().GetRawIndex(id);
+    } else if constexpr (std::is_same_v<IdT, CppOverloadSetId>) {
+      index = sem_ir_->cpp_overload_sets().GetRawIndex(id);
+    } else if constexpr (std::is_same_v<IdT, AssociatedConstantId>) {
+      index = sem_ir_->associated_constants().GetRawIndex(id);
+    } else if constexpr (std::is_same_v<IdT, FunctionId>) {
+      index = sem_ir_->functions().GetRawIndex(id);
+    } else if constexpr (std::is_same_v<IdT, ImplId>) {
+      index = sem_ir_->impls().GetRawIndex(id);
+    } else if constexpr (std::is_same_v<IdT, InterfaceId>) {
+      index = sem_ir_->interfaces().GetRawIndex(id);
+    } else if constexpr (std::is_same_v<IdT, InterfaceWithSelfId>) {
+      index = sem_ir_->interfaces().GetRawIndex(id.id);
+    } else if constexpr (std::is_same_v<IdT, NamedConstraintId>) {
+      index = sem_ir_->named_constraints().GetRawIndex(id);
+    } else if constexpr (std::is_same_v<IdT, NamedConstraintWithSelfId>) {
+      index = sem_ir_->named_constraints().GetRawIndex(id.id);
+    } else if constexpr (std::is_same_v<IdT, ObserveId>) {
+      index = sem_ir_->observes().GetRawIndex(id);
+    } else if constexpr (std::is_same_v<IdT, RequireImplsId>) {
+      index = sem_ir_->require_impls().GetRawIndex(id);
+    } else if constexpr (std::is_same_v<IdT, SpecificInterfaceId>) {
+      index = sem_ir_->specific_interfaces().GetRawIndex(id);
+    } else if constexpr (std::is_same_v<IdT, VtableId>) {
+      index = sem_ir_->vtables().GetRawIndex(id);
+    } else {
+      index = id.index;
+    }
     return static_cast<ScopeId>(GetScopeIdOffset(ScopeIdTypeEnum::For<IdT>) +
-                                id.index);
+                                index);
   }
 
   // Returns the scope ID corresponding to a generic. A generic object shares
   // its scope with its generic entity.
   auto GetScopeFor(GenericId id) const -> ScopeId {
-    return generic_scopes_[id.index];
+    return generic_scopes_[sem_ir_->generics().GetRawIndex(id)];
   }
 
   // Returns the IR name for the specified scope.
@@ -67,7 +178,7 @@ class InstNamer {
   // namespaces. Used as part of naming functions with their containing scope.
   auto GetNameForParentNameScope(NameScopeId name_scope_id) -> llvm::StringRef;
 
-  // Returns the IR name to use for a function, class, or interface.
+  // Returns the IR name to use for a function, class, interface, etc.
   template <typename IdT>
     requires(ScopeIdTypeEnum::Contains<IdT> || std::same_as<IdT, GenericId>)
   auto GetNameFor(IdT id) const -> std::string {
@@ -93,65 +204,23 @@ class InstNamer {
   auto GetLabelFor(ScopeId scope_id, InstBlockId block_id) const -> std::string;
 
   // Returns true if the instruction has a specific name assigned.
-  auto has_name(InstId inst_id) const -> bool {
-    return static_cast<bool>(insts_[inst_id.index].second);
-  }
+  auto has_name(InstId inst_id) const -> bool;
 
  private:
-  // A space in which unique names can be allocated.
-  class Namespace {
-   private:
-    // A result of a name lookup.
-    struct NameResult;
-
+  // A namespace within a SemIR::File.
+  class FileNamespace : public TextualNamespace {
    public:
-    // A name in a namespace, which might be redirected to refer to another name
-    // for disambiguation purposes.
-    class Name {
-     public:
-      explicit Name() : value_(nullptr) {}
-      explicit Name(llvm::StringMapIterator<NameResult> it,
-                    size_t base_name_size)
-          : value_(&*it), base_name_size_(base_name_size) {}
-
-      explicit operator bool() const { return value_; }
-
-      // Returns the disambiguated name.
-      auto GetFullName() const -> llvm::StringRef;
-
-      // Returns the base name, without any disambiguators.
-      auto GetBaseName() const -> llvm::StringRef;
-
-      auto SetFallback(Name name) -> void { value_->second.fallback = name; }
-
-      auto SetAmbiguous() -> void { value_->second.ambiguous = true; }
-
-     private:
-      llvm::StringMapEntry<NameResult>* value_;
-
-      // The base name length within `value_->first()`.
-      size_t base_name_size_;
-    };
-
     // Allocates and returns a name, handling ambiguity.
     auto AllocateName(const InstNamer& inst_namer,
                       std::variant<LocId, uint64_t> loc_id_or_fingerprint,
                       std::string name) -> Name;
-
-   private:
-    struct NameResult {
-      bool ambiguous = false;
-      Name fallback = Name();
-    };
-
-    llvm::StringMap<NameResult> allocated_;
   };
 
   // A named scope that contains named entities.
   struct Scope {
-    Namespace::Name name;
-    Namespace insts;
-    Namespace labels;
+    TextualNamespace::Name name;
+    FileNamespace insts;
+    FileNamespace labels;
   };
 
   // Helper class for naming a single instruction.
@@ -197,9 +266,20 @@ class InstNamer {
   auto PushEntity(ClassId class_id, ScopeId scope_id, Scope& scope) -> void;
   auto PushEntity(FunctionId function_id, ScopeId scope_id, Scope& scope)
       -> void;
+  auto PushEntity(CppOverloadSetId cpp_overload_set_id, ScopeId scope_id,
+                  Scope& scope) -> void;
   auto PushEntity(ImplId impl_id, ScopeId scope_id, Scope& scope) -> void;
   auto PushEntity(InterfaceId interface_id, ScopeId scope_id, Scope& scope)
       -> void;
+  auto PushEntity(InterfaceWithSelfId interface_id, ScopeId scope_id,
+                  Scope& scope) -> void;
+  auto PushEntity(NamedConstraintId named_constraint_id, ScopeId scope_id,
+                  Scope& scope) -> void;
+  auto PushEntity(NamedConstraintWithSelfId named_constraint_id,
+                  ScopeId scope_id, Scope& scope) -> void;
+  auto PushEntity(ObserveId observe_id, ScopeId scope_id, Scope& scope) -> void;
+  auto PushEntity(RequireImplsId require_impls_id, ScopeId scope_id,
+                  Scope& scope) -> void;
   auto PushEntity(VtableId vtable_id, ScopeId scope_id, Scope& scope) -> void;
 
   // Always returns the name of the entity. May push it if it has not yet been
@@ -219,13 +299,13 @@ class InstNamer {
 
   // The namespace for entity names. Names within this namespace are prefixed
   // with `@` in formatted SemIR.
-  Namespace globals_;
+  FileNamespace globals_;
   // The enclosing scope and name for each instruction, indexed by the InstId's
   // index.
-  std::vector<std::pair<ScopeId, Namespace::Name>> insts_;
+  std::vector<std::pair<ScopeId, TextualNamespace::Name>> insts_;
   // The enclosing scope and name for each block that might be a branch target,
   // indexed by the InstBlockId's index.
-  std::vector<std::pair<ScopeId, Namespace::Name>> labels_;
+  std::vector<std::pair<ScopeId, TextualNamespace::Name>> labels_;
   // The scopes corresponding to ScopeId values.
   std::vector<Scope> scopes_;
   // The scope IDs corresponding to generics. The vector indexes are the
@@ -237,6 +317,17 @@ class InstNamer {
   // The stack of blocks to traverse.
   llvm::SmallVector<std::pair<ScopeId, InstBlockId>> inst_block_stack_;
 };
+
+// Value store of short names for Carbon source files.
+using ShortFileNameStore = FixedSizeValueStore<SemIR::CheckIRId, std::string>;
+
+// A standard signature for a callback to support lazy construction.
+using GetInstNamerFn = llvm::function_ref<auto()->InstNamer&>;
+
+// The typical storage of `GetInstNamerFn`. Note this stores non-owning
+// references.
+using GetInstNamersStore =
+    FixedSizeValueStore<SemIR::CheckIRId, GetInstNamerFn>;
 
 }  // namespace Carbon::SemIR
 

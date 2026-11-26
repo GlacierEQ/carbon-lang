@@ -4,6 +4,7 @@
 
 #include "toolchain/check/global_init.h"
 
+#include "toolchain/check/class.h"
 #include "toolchain/check/context.h"
 #include "toolchain/check/inst.h"
 
@@ -48,9 +49,18 @@ auto GlobalInit::Finalize() -> void {
         .extern_library_id = SemIR::LibraryNameId::None,
         .non_owning_decl_id = SemIR::InstId::None,
         .first_owning_decl_id = SemIR::InstId::None},
-       {.call_params_id = SemIR::InstBlockId::Empty,
-        .return_slot_pattern_id = SemIR::InstId::None,
+       {.call_param_patterns_id = SemIR::InstBlockId::Empty,
+        .call_params_id = SemIR::InstBlockId::Empty,
+        .call_param_ranges = SemIR::Function::CallParamIndexRanges::Empty,
+        .return_type_inst_id = SemIR::TypeInstId::None,
+        .return_form_inst_id = SemIR::InstId::None,
+        .return_pattern_id = SemIR::InstId::None,
         .body_block_ids = {SemIR::InstBlockId::GlobalInit}}}));
+}
+
+auto UseGlobalInit(Context& context) -> bool {
+  return context.scope_stack().PeekIndex() == ScopeIndex::Package ||
+         InStaticClassScopeVar(context) || InClassScopeLet(context);
 }
 
 }  // namespace Carbon::Check

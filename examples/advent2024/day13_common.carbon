@@ -23,26 +23,28 @@ fn Euclid(a: i64, b: i64) -> {.m: i64, .n: i64, .gcd: i64} {
 }
 
 class Machine {
+  impl as Core.UnformedInit {}
+
   fn Read() -> Machine {
     returned var me: Machine;
     // "Button A: X+"
     SkipNChars(12);
-    ReadInt64(&me.a.0);
+    ReadInt(ref me.a.0);
     // ", Y+"
     SkipNChars(4);
-    ReadInt64(&me.a.1);
+    ReadInt(ref me.a.1);
     // "\nButton B: X+"
     SkipNChars(13);
-    ReadInt64(&me.b.0);
+    ReadInt(ref me.b.0);
     // ", Y+"
     SkipNChars(4);
-    ReadInt64(&me.b.1);
+    ReadInt(ref me.b.1);
     // "\nPrize: X="
     SkipNChars(10);
-    ReadInt64(&me.prize.0);
+    ReadInt(ref me.prize.0);
     // ", Y="
     SkipNChars(4);
-    ReadInt64(&me.prize.1);
+    ReadInt(ref me.prize.1);
     SkipNewline();
     return var;
   }
@@ -83,11 +85,11 @@ class BezoutSolutionSet {
             .m_step = b_over_gcd, .n_step = -a_over_gcd};
   }
 
-  fn Valid[self: Self]() -> bool {
+  fn Valid(self) -> bool {
     return self.m_step >= 0;
   }
 
-  fn Solution[self: Self](k: i64) -> (i64, i64) {
+  fn Solution(self, k: i64) -> (i64, i64) {
     return (self.m0 + k * self.m_step, self.n0 + k * self.n_step);
   }
 

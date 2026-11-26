@@ -9,7 +9,6 @@
 #include "toolchain/check/member_access.h"
 #include "toolchain/check/name_component.h"
 #include "toolchain/check/name_lookup.h"
-#include "toolchain/check/name_ref.h"
 #include "toolchain/check/pointer_dereference.h"
 #include "toolchain/check/type.h"
 #include "toolchain/lex/token_kind.h"
@@ -95,10 +94,11 @@ auto HandleParseNode(Context& context, Parse::PointerMemberAccessExprId node_id)
 
 // Returns the `NameId` for an identifier node.
 static auto GetIdentifierAsNameId(
-    Context& context, Parse::NodeIdOneOf<Parse::IdentifierNameNotBeforeParamsId,
-                                         Parse::IdentifierNameBeforeParamsId,
-                                         Parse::IdentifierNameExprId>
-                          node_id) -> SemIR::NameId {
+    Context& context,
+    Parse::NodeIdOneOf<Parse::IdentifierNameNotBeforeSignatureId,
+                       Parse::IdentifierNameMaybeBeforeSignatureId,
+                       Parse::IdentifierNameExprId>
+        node_id) -> SemIR::NameId {
   CARBON_CHECK(!context.parse_tree().node_has_error(node_id),
                "TODO: Support checking error parse nodes");
   auto token = context.parse_tree().node_token(node_id);
@@ -110,23 +110,27 @@ static auto GetIdentifierAsNameId(
 static auto HandleNameAsExpr(Context& context, Parse::NodeId node_id,
                              SemIR::NameId name_id) -> SemIR::InstId {
   auto result = LookupUnqualifiedName(context, node_id, name_id);
+  if (!TryGetLookupResultInCurrentScope(context, node_id, name_id, result)) {
+    return SemIR::ErrorInst::InstId;
+  }
   return BuildNameRef(context, node_id, name_id,
                       result.scope_result.target_inst_id(), result.specific_id);
 }
 
 auto HandleParseNode(Context& context,
-                     Parse::IdentifierNameNotBeforeParamsId node_id) -> bool {
+                     Parse::IdentifierNameNotBeforeSignatureId node_id)
+    -> bool {
   // The parent is responsible for binding the name.
   context.node_stack().Push(node_id, GetIdentifierAsNameId(context, node_id));
   return true;
 }
 
 auto HandleParseNode(Context& context,
-                     Parse::IdentifierNameBeforeParamsId node_id) -> bool {
+                     Parse::IdentifierNameMaybeBeforeSignatureId node_id)
+    -> bool {
   // Push a pattern block stack entry to handle the parameter pattern.
   context.pattern_block_stack().Push();
-  context.full_pattern_stack().PushFullPattern(
-      FullPatternStack::Kind::ImplicitParamList);
+  context.full_pattern_stack().PushParameterizedDecl();
   // The parent is responsible for binding the name.
   context.node_stack().Push(node_id, GetIdentifierAsNameId(context, node_id));
   return true;
@@ -137,38 +141,6 @@ auto HandleParseNode(Context& context, Parse::IdentifierNameExprId node_id)
   auto name_id = GetIdentifierAsNameId(context, node_id);
   context.node_stack().Push(node_id,
                             HandleNameAsExpr(context, node_id, name_id));
-  return true;
-}
-
-// Returns the `NameId` for a keyword node.
-static auto GetKeywordAsNameId(
-    Context& context, Parse::NodeIdOneOf<Parse::KeywordNameNotBeforeParamsId,
-                                         Parse::KeywordNameBeforeParamsId>
-                          node_id) -> SemIR::NameId {
-  auto token = context.parse_tree().node_token(node_id);
-  switch (auto token_kind = context.tokens().GetKind(token)) {
-    case Lex::TokenKind::Destroy:
-      return SemIR::NameId::Destroy;
-    default:
-      CARBON_FATAL("Unexpected token kind: {0}", token_kind);
-  }
-}
-
-auto HandleParseNode(Context& context,
-                     Parse::KeywordNameNotBeforeParamsId node_id) -> bool {
-  // The parent is responsible for binding the name.
-  context.node_stack().Push(node_id, GetKeywordAsNameId(context, node_id));
-  return true;
-}
-
-auto HandleParseNode(Context& context, Parse::KeywordNameBeforeParamsId node_id)
-    -> bool {
-  // Push a pattern block stack entry to handle the parameter pattern.
-  context.pattern_block_stack().Push();
-  context.full_pattern_stack().PushFullPattern(
-      FullPatternStack::Kind::ImplicitParamList);
-  // The parent is responsible for binding the name.
-  context.node_stack().Push(node_id, GetKeywordAsNameId(context, node_id));
   return true;
 }
 
@@ -219,18 +191,6 @@ auto HandleParseNode(Context& context,
   return ApplyNameQualifier(context);
 }
 
-auto HandleParseNode(Context& context,
-                     Parse::KeywordNameQualifierWithParamsId /*node_id*/)
-    -> bool {
-  return ApplyNameQualifier(context);
-}
-
-auto HandleParseNode(Context& context,
-                     Parse::KeywordNameQualifierWithoutParamsId /*node_id*/)
-    -> bool {
-  return ApplyNameQualifier(context);
-}
-
 auto HandleParseNode(Context& context, Parse::DesignatorExprId node_id)
     -> bool {
   SemIR::NameId name_id = context.node_stack().PopName();
@@ -245,17 +205,15 @@ auto HandleParseNode(Context& context, Parse::DesignatorExprId node_id)
     // `.Self`.
     SemIR::InstId period_self_id = SemIR::InstId::None;
     {
-      // TODO: Instead of annotating the diagnostic, should change
-      // `HandleNameAsExpr` to optionally allow us to produce the diagnostic
-      // instead so we can generate a "name `.Self` implicitly referenced by
-      // designated expression, but not found" diagnostic instead of adding a
-      // note to the current "name `.Self` not found" message.
-      Diagnostics::AnnotationScope annotate_diagnostics(
+      // TODO: Pass a diagnoser to `HandleNameAsExpr`, so that this can emit
+      // "name `.Self` implicitly referenced by designated expression, but not
+      // found" in place of labeling the "name `.Self` not found" diagnostic.
+      Diagnostics::ContextScope diagnostic_context(
           &context.emitter(), [&](auto& builder) {
-            CARBON_DIAGNOSTIC(
-                NoPeriodSelfForDesignator, Note,
+            CARBON_DIAGNOSTIC_LABEL(
+                NoPeriodSelfForDesignator,
                 "designator may only be used when `.Self` is in scope");
-            builder.Note(SemIR::LocId::None, NoPeriodSelfForDesignator);
+            builder.Attach(SemIR::LocId::None, NoPeriodSelfForDesignator);
           });
       period_self_id =
           HandleNameAsExpr(context, node_id, SemIR::NameId::PeriodSelf);
@@ -271,7 +229,7 @@ auto HandleParseNode(Context& context, Parse::PackageExprId node_id) -> bool {
   AddInstAndPush<SemIR::NameRef>(
       context, node_id,
       {.type_id = GetSingletonType(context, SemIR::NamespaceType::TypeInstId),
-       .name_id = SemIR::NameId::PackageNamespace,
+       .name_id = SemIR::NameId::PackageKeyword,
        .value_id = SemIR::Namespace::PackageInstId});
   return true;
 }
@@ -281,6 +239,14 @@ auto HandleParseNode(Context& context, Parse::CoreNameExprId node_id) -> bool {
   // into file scope.
   context.node_stack().Push(
       node_id, HandleNameAsExpr(context, node_id, SemIR::NameId::Core));
+  return true;
+}
+
+auto HandleParseNode(Context& context, Parse::CppNameExprId node_id) -> bool {
+  // TODO: Unqualified lookup will never find anything; perform lookup directly
+  // into file scope.
+  context.node_stack().Push(
+      node_id, HandleNameAsExpr(context, node_id, SemIR::NameId::Cpp));
   return true;
 }
 

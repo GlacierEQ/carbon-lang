@@ -30,141 +30,240 @@ fn B() {
 // CHECK:STDOUT: ---
 // CHECK:STDOUT: filename:        a.carbon
 // CHECK:STDOUT: sem_ir:
+// CHECK:STDOUT:   names:
+// CHECK:STDOUT:     name0:           A
 // CHECK:STDOUT:   import_irs:
-// CHECK:STDOUT:     ir0:             {decl_id: inst<none>, is_export: false}
-// CHECK:STDOUT:     ir1:             {decl_id: inst<none>, is_export: false}
+// CHECK:STDOUT:     'import_ir(Local)': {decl_id: inst<none>, is_export: false}
+// CHECK:STDOUT:     'import_ir(ApiForImpl)': {decl_id: inst<none>, is_export: false}
+// CHECK:STDOUT:     'import_ir(Cpp)':  {decl_id: inst<none>, is_export: false}
 // CHECK:STDOUT:   import_ir_insts: {}
+// CHECK:STDOUT:   clang_decls:     {}
+// CHECK:STDOUT:   clang_decl_signatures: {}
 // CHECK:STDOUT:   name_scopes:
-// CHECK:STDOUT:     name_scope0:     {inst: inst15, parent_scope: name_scope<none>, has_error: false, extended_scopes: [], names: {name0: inst16}}
+// CHECK:STDOUT:     name_scope0:     {inst: inst(Package), parent_scope: name_scope<none>, has_error: false, extended_scopes: [], names: {name0: inst5000000F}}
 // CHECK:STDOUT:   entity_names:    {}
 // CHECK:STDOUT:   functions:
-// CHECK:STDOUT:     function0:       {name: name0, parent_scope: name_scope0, call_params_id: inst_block_empty, body: [inst_block5]}
+// CHECK:STDOUT:     function50000000: {name: name0, parent_scope: name_scope0, call_param_patterns_id: inst_block_empty, call_params_id: inst_block_empty, body: [inst_block50000007]}
 // CHECK:STDOUT:   classes:         {}
+// CHECK:STDOUT:   interfaces:      {}
+// CHECK:STDOUT:   associated_constants: {}
+// CHECK:STDOUT:   impls:           {}
 // CHECK:STDOUT:   generics:        {}
 // CHECK:STDOUT:   specifics:       {}
+// CHECK:STDOUT:   specific_interfaces: {}
 // CHECK:STDOUT:   struct_type_fields:
-// CHECK:STDOUT:     struct_type_fields0: {}
+// CHECK:STDOUT:     struct_type_fields_empty: {}
 // CHECK:STDOUT:   types:
 // CHECK:STDOUT:     'type(TypeType)':
 // CHECK:STDOUT:       value_repr:      {kind: copy, type: type(TypeType)}
+// CHECK:STDOUT:       object_layout:
+// CHECK:STDOUT:         size:            0
+// CHECK:STDOUT:         alignment:       1
+// CHECK:STDOUT:     'type(inst(FormType))':
+// CHECK:STDOUT:       value_repr:      {kind: copy, type: type(inst(FormType))}
+// CHECK:STDOUT:       object_layout:
+// CHECK:STDOUT:         size:            0
+// CHECK:STDOUT:         alignment:       1
 // CHECK:STDOUT:     'type(Error)':
 // CHECK:STDOUT:       value_repr:      {kind: copy, type: type(Error)}
+// CHECK:STDOUT:       object_layout:
+// CHECK:STDOUT:         size:            0
+// CHECK:STDOUT:         alignment:       1
+// CHECK:STDOUT:     'type(inst(InstType))':
+// CHECK:STDOUT:       value_repr:      {kind: copy, type: type(inst(InstType))}
+// CHECK:STDOUT:       object_layout:
+// CHECK:STDOUT:         size:            0
+// CHECK:STDOUT:         alignment:       1
 // CHECK:STDOUT:     'type(inst(NamespaceType))':
 // CHECK:STDOUT:       value_repr:      {kind: copy, type: type(inst(NamespaceType))}
-// CHECK:STDOUT:     'type(inst17)':
-// CHECK:STDOUT:       value_repr:      {kind: none, type: type(inst18)}
-// CHECK:STDOUT:     'type(inst18)':
-// CHECK:STDOUT:       value_repr:      {kind: none, type: type(inst18)}
+// CHECK:STDOUT:       object_layout:
+// CHECK:STDOUT:         size:            0
+// CHECK:STDOUT:         alignment:       1
+// CHECK:STDOUT:     'type(inst50000010)':
+// CHECK:STDOUT:       value_repr:      {kind: none, type: type(inst50000011)}
+// CHECK:STDOUT:       object_layout:
+// CHECK:STDOUT:         size:            0
+// CHECK:STDOUT:         alignment:       1
+// CHECK:STDOUT:     'type(inst50000011)':
+// CHECK:STDOUT:       value_repr:      {kind: none, type: type(inst50000011)}
+// CHECK:STDOUT:       object_layout:
+// CHECK:STDOUT:         size:            0
+// CHECK:STDOUT:         alignment:       1
+// CHECK:STDOUT:   declared_facet_types:
+// CHECK:STDOUT:     'declared_facet_type(Empty)': {}
 // CHECK:STDOUT:   insts:
-// CHECK:STDOUT:     inst15:          {kind: Namespace, arg0: name_scope0, arg1: inst<none>, type: type(inst(NamespaceType))}
-// CHECK:STDOUT:     inst16:          {kind: FunctionDecl, arg0: function0, arg1: inst_block_empty, type: type(inst17)}
-// CHECK:STDOUT:     inst17:          {kind: FunctionType, arg0: function0, arg1: specific<none>, type: type(TypeType)}
-// CHECK:STDOUT:     inst18:          {kind: TupleType, arg0: inst_block_empty, type: type(TypeType)}
-// CHECK:STDOUT:     inst19:          {kind: StructValue, arg0: inst_block_empty, type: type(inst17)}
-// CHECK:STDOUT:     inst20:          {kind: Return}
+// CHECK:STDOUT:     'inst(TypeType)':  {kind: FacetType, arg0: declared_facet_type(Empty), type: type(TypeType)}
+// CHECK:STDOUT:     'inst(Package)':   {kind: Namespace, arg0: name_scope0, type: type(inst(NamespaceType))}
+// CHECK:STDOUT:     inst5000000F:    {kind: FunctionDecl, arg0: function50000000, arg1: inst_block_empty, type: type(inst50000010)}
+// CHECK:STDOUT:     inst50000010:    {kind: FunctionType, arg0: function50000000, arg1: specific<none>, type: type(TypeType)}
+// CHECK:STDOUT:     inst50000011:    {kind: TupleType, arg0: inst_block_empty, type: type(TypeType)}
+// CHECK:STDOUT:     inst50000012:    {kind: StructValue, arg0: inst_block_empty, type: type(inst50000010)}
+// CHECK:STDOUT:     inst50000013:    {kind: Return}
+// CHECK:STDOUT:   bundles:         {}
 // CHECK:STDOUT:   constant_values:
 // CHECK:STDOUT:     values:
-// CHECK:STDOUT:       inst15:          concrete_constant(inst15)
-// CHECK:STDOUT:       inst16:          concrete_constant(inst19)
-// CHECK:STDOUT:       inst17:          concrete_constant(inst17)
-// CHECK:STDOUT:       inst18:          concrete_constant(inst18)
-// CHECK:STDOUT:       inst19:          concrete_constant(inst19)
+// CHECK:STDOUT:       'inst(TypeType)':  concrete_constant(inst(TypeType))
+// CHECK:STDOUT:       'inst(Package)':   concrete_constant(inst(Package))
+// CHECK:STDOUT:       inst5000000F:    concrete_constant(inst50000012)
+// CHECK:STDOUT:       inst50000010:    concrete_constant(inst50000010)
+// CHECK:STDOUT:       inst50000011:    concrete_constant(inst50000011)
+// CHECK:STDOUT:       inst50000012:    concrete_constant(inst50000012)
 // CHECK:STDOUT:     symbolic_constants: {}
 // CHECK:STDOUT:   inst_blocks:
 // CHECK:STDOUT:     inst_block_empty: {}
 // CHECK:STDOUT:     exports:
-// CHECK:STDOUT:       0:               inst16
+// CHECK:STDOUT:       0:               inst5000000F
+// CHECK:STDOUT:     generated:       {}
 // CHECK:STDOUT:     imports:         {}
 // CHECK:STDOUT:     global_init:     {}
-// CHECK:STDOUT:     inst_block4:     {}
-// CHECK:STDOUT:     inst_block5:
-// CHECK:STDOUT:       0:               inst20
-// CHECK:STDOUT:     inst_block6:
-// CHECK:STDOUT:       0:               inst15
-// CHECK:STDOUT:       1:               inst16
+// CHECK:STDOUT:     extra_global_variables: {}
+// CHECK:STDOUT:     inst_block50000006: {}
+// CHECK:STDOUT:     inst_block50000007:
+// CHECK:STDOUT:       0:               inst50000013
+// CHECK:STDOUT:     inst_block50000008:
+// CHECK:STDOUT:       0:               inst(Package)
+// CHECK:STDOUT:       1:               inst5000000F
+// CHECK:STDOUT:   value_stores:
+// CHECK:STDOUT:     shared_values:
+// CHECK:STDOUT:       ints:            {}
+// CHECK:STDOUT:       reals:           {}
+// CHECK:STDOUT:       floats:          {}
+// CHECK:STDOUT:       identifiers:
+// CHECK:STDOUT:         identifier0:     A
+// CHECK:STDOUT:       strings:         {}
 // CHECK:STDOUT: ...
 // CHECK:STDOUT: ---
 // CHECK:STDOUT: filename:        b.carbon
 // CHECK:STDOUT: sem_ir:
+// CHECK:STDOUT:   names:
+// CHECK:STDOUT:     name0:           B
+// CHECK:STDOUT:     name1:           A
 // CHECK:STDOUT:   import_irs:
-// CHECK:STDOUT:     ir0:             {decl_id: inst<none>, is_export: false}
-// CHECK:STDOUT:     ir1:             {decl_id: inst<none>, is_export: false}
-// CHECK:STDOUT:     ir2:             {decl_id: inst16, is_export: false}
+// CHECK:STDOUT:     'import_ir(Local)': {decl_id: inst<none>, is_export: false}
+// CHECK:STDOUT:     'import_ir(ApiForImpl)': {decl_id: inst<none>, is_export: false}
+// CHECK:STDOUT:     'import_ir(Cpp)':  {decl_id: inst<none>, is_export: false}
+// CHECK:STDOUT:     import_ir70000003: {decl_id: inst7000000F, is_export: false}
 // CHECK:STDOUT:   import_ir_insts:
-// CHECK:STDOUT:     import_ir_inst0: {ir_id: ir2, inst_id: inst16}
-// CHECK:STDOUT:     import_ir_inst1: {ir_id: ir2, inst_id: inst16}
+// CHECK:STDOUT:     import_ir_inst0: {ir_id: import_ir70000003, inst_id: inst5000000F}
+// CHECK:STDOUT:   clang_decls:     {}
+// CHECK:STDOUT:   clang_decl_signatures: {}
 // CHECK:STDOUT:   name_scopes:
-// CHECK:STDOUT:     name_scope0:     {inst: inst15, parent_scope: name_scope<none>, has_error: false, extended_scopes: [], names: {name1: inst17, name0: inst18}}
-// CHECK:STDOUT:     name_scope1:     {inst: inst17, parent_scope: name_scope0, has_error: false, extended_scopes: [], names: {name1: inst23}}
+// CHECK:STDOUT:     name_scope0:     {inst: inst(Package), parent_scope: name_scope<none>, has_error: false, extended_scopes: [], names: {name1: inst70000010, name0: inst70000011}}
+// CHECK:STDOUT:     name_scope70000001: {inst: inst70000010, parent_scope: name_scope0, has_error: false, extended_scopes: [], names: {name1: inst70000016}}
 // CHECK:STDOUT:   entity_names:
-// CHECK:STDOUT:     entity_name0:    {name: name1, parent_scope: name_scope1, index: -1, is_template: 0}
+// CHECK:STDOUT:     entity_name70000000: {name: name1, parent_scope: name_scope70000001, index: -1, is_template: 0, is_unused: 0, form: inst<none>, type: inst<none>}
 // CHECK:STDOUT:   functions:
-// CHECK:STDOUT:     function0:       {name: name0, parent_scope: name_scope0, call_params_id: inst_block_empty, body: [inst_block5]}
-// CHECK:STDOUT:     function1:       {name: name1, parent_scope: name_scope1}
+// CHECK:STDOUT:     function70000000: {name: name0, parent_scope: name_scope0, call_param_patterns_id: inst_block_empty, call_params_id: inst_block_empty, body: [inst_block70000007]}
+// CHECK:STDOUT:     function70000001: {name: name1, parent_scope: name_scope70000001, call_param_patterns_id: inst_block_empty}
 // CHECK:STDOUT:   classes:         {}
+// CHECK:STDOUT:   interfaces:      {}
+// CHECK:STDOUT:   associated_constants: {}
+// CHECK:STDOUT:   impls:           {}
 // CHECK:STDOUT:   generics:        {}
 // CHECK:STDOUT:   specifics:       {}
+// CHECK:STDOUT:   specific_interfaces: {}
 // CHECK:STDOUT:   struct_type_fields:
-// CHECK:STDOUT:     struct_type_fields0: {}
+// CHECK:STDOUT:     struct_type_fields_empty: {}
 // CHECK:STDOUT:   types:
 // CHECK:STDOUT:     'type(TypeType)':
 // CHECK:STDOUT:       value_repr:      {kind: copy, type: type(TypeType)}
+// CHECK:STDOUT:       object_layout:
+// CHECK:STDOUT:         size:            0
+// CHECK:STDOUT:         alignment:       1
+// CHECK:STDOUT:     'type(inst(FormType))':
+// CHECK:STDOUT:       value_repr:      {kind: copy, type: type(inst(FormType))}
+// CHECK:STDOUT:       object_layout:
+// CHECK:STDOUT:         size:            0
+// CHECK:STDOUT:         alignment:       1
 // CHECK:STDOUT:     'type(Error)':
 // CHECK:STDOUT:       value_repr:      {kind: copy, type: type(Error)}
+// CHECK:STDOUT:       object_layout:
+// CHECK:STDOUT:         size:            0
+// CHECK:STDOUT:         alignment:       1
+// CHECK:STDOUT:     'type(inst(InstType))':
+// CHECK:STDOUT:       value_repr:      {kind: copy, type: type(inst(InstType))}
+// CHECK:STDOUT:       object_layout:
+// CHECK:STDOUT:         size:            0
+// CHECK:STDOUT:         alignment:       1
 // CHECK:STDOUT:     'type(inst(NamespaceType))':
 // CHECK:STDOUT:       value_repr:      {kind: copy, type: type(inst(NamespaceType))}
-// CHECK:STDOUT:     'type(inst19)':
-// CHECK:STDOUT:       value_repr:      {kind: none, type: type(inst20)}
-// CHECK:STDOUT:     'type(inst20)':
-// CHECK:STDOUT:       value_repr:      {kind: none, type: type(inst20)}
+// CHECK:STDOUT:       object_layout:
+// CHECK:STDOUT:         size:            0
+// CHECK:STDOUT:         alignment:       1
+// CHECK:STDOUT:     'type(inst70000012)':
+// CHECK:STDOUT:       value_repr:      {kind: none, type: type(inst70000013)}
+// CHECK:STDOUT:       object_layout:
+// CHECK:STDOUT:         size:            0
+// CHECK:STDOUT:         alignment:       1
+// CHECK:STDOUT:     'type(inst70000013)':
+// CHECK:STDOUT:       value_repr:      {kind: none, type: type(inst70000013)}
+// CHECK:STDOUT:       object_layout:
+// CHECK:STDOUT:         size:            0
+// CHECK:STDOUT:         alignment:       1
+// CHECK:STDOUT:   declared_facet_types:
+// CHECK:STDOUT:     'declared_facet_type(Empty)': {}
 // CHECK:STDOUT:   insts:
-// CHECK:STDOUT:     inst15:          {kind: Namespace, arg0: name_scope0, arg1: inst<none>, type: type(inst(NamespaceType))}
-// CHECK:STDOUT:     inst16:          {kind: ImportDecl, arg0: name1}
-// CHECK:STDOUT:     inst17:          {kind: Namespace, arg0: name_scope1, arg1: inst16, type: type(inst(NamespaceType))}
-// CHECK:STDOUT:     inst18:          {kind: FunctionDecl, arg0: function0, arg1: inst_block_empty, type: type(inst19)}
-// CHECK:STDOUT:     inst19:          {kind: FunctionType, arg0: function0, arg1: specific<none>, type: type(TypeType)}
-// CHECK:STDOUT:     inst20:          {kind: TupleType, arg0: inst_block_empty, type: type(TypeType)}
-// CHECK:STDOUT:     inst21:          {kind: StructValue, arg0: inst_block_empty, type: type(inst19)}
-// CHECK:STDOUT:     inst22:          {kind: NameRef, arg0: name1, arg1: inst17, type: type(inst(NamespaceType))}
-// CHECK:STDOUT:     inst23:          {kind: ImportRefLoaded, arg0: import_ir_inst0, arg1: entity_name0, type: type(inst25)}
-// CHECK:STDOUT:     inst24:          {kind: FunctionDecl, arg0: function1, arg1: inst_block_empty, type: type(inst25)}
-// CHECK:STDOUT:     inst25:          {kind: FunctionType, arg0: function1, arg1: specific<none>, type: type(TypeType)}
-// CHECK:STDOUT:     inst26:          {kind: StructValue, arg0: inst_block_empty, type: type(inst25)}
-// CHECK:STDOUT:     inst27:          {kind: NameRef, arg0: name1, arg1: inst23, type: type(inst25)}
-// CHECK:STDOUT:     inst28:          {kind: Call, arg0: inst27, arg1: inst_block_empty, type: type(inst20)}
-// CHECK:STDOUT:     inst29:          {kind: Return}
+// CHECK:STDOUT:     'inst(TypeType)':  {kind: FacetType, arg0: declared_facet_type(Empty), type: type(TypeType)}
+// CHECK:STDOUT:     'inst(Package)':   {kind: Namespace, arg0: name_scope0, type: type(inst(NamespaceType))}
+// CHECK:STDOUT:     inst7000000F:    {kind: ImportDecl, arg0: name1}
+// CHECK:STDOUT:     inst70000010:    {kind: Namespace, arg0: name_scope70000001, type: type(inst(NamespaceType))}
+// CHECK:STDOUT:     inst70000011:    {kind: FunctionDecl, arg0: function70000000, arg1: inst_block_empty, type: type(inst70000012)}
+// CHECK:STDOUT:     inst70000012:    {kind: FunctionType, arg0: function70000000, arg1: specific<none>, type: type(TypeType)}
+// CHECK:STDOUT:     inst70000013:    {kind: TupleType, arg0: inst_block_empty, type: type(TypeType)}
+// CHECK:STDOUT:     inst70000014:    {kind: StructValue, arg0: inst_block_empty, type: type(inst70000012)}
+// CHECK:STDOUT:     inst70000015:    {kind: NameRef, arg0: name1, arg1: inst70000010, type: type(inst(NamespaceType))}
+// CHECK:STDOUT:     inst70000016:    {kind: ImportRefLoaded, arg0: import_ir_inst0, arg1: entity_name70000000, type: type(inst70000018)}
+// CHECK:STDOUT:     inst70000017:    {kind: FunctionDecl, arg0: function70000001, arg1: inst_block_empty, type: type(inst70000018)}
+// CHECK:STDOUT:     inst70000018:    {kind: FunctionType, arg0: function70000001, arg1: specific<none>, type: type(TypeType)}
+// CHECK:STDOUT:     inst70000019:    {kind: StructValue, arg0: inst_block_empty, type: type(inst70000018)}
+// CHECK:STDOUT:     inst7000001A:    {kind: NameRef, arg0: name1, arg1: inst70000016, type: type(inst70000018)}
+// CHECK:STDOUT:     inst7000001B:    {kind: Call, arg0: inst7000001A, arg1: inst_block_empty, type: type(inst70000013)}
+// CHECK:STDOUT:     inst7000001C:    {kind: Return}
+// CHECK:STDOUT:   bundles:         {}
 // CHECK:STDOUT:   constant_values:
 // CHECK:STDOUT:     values:
-// CHECK:STDOUT:       inst15:          concrete_constant(inst15)
-// CHECK:STDOUT:       inst17:          concrete_constant(inst17)
-// CHECK:STDOUT:       inst18:          concrete_constant(inst21)
-// CHECK:STDOUT:       inst19:          concrete_constant(inst19)
-// CHECK:STDOUT:       inst20:          concrete_constant(inst20)
-// CHECK:STDOUT:       inst21:          concrete_constant(inst21)
-// CHECK:STDOUT:       inst22:          concrete_constant(inst17)
-// CHECK:STDOUT:       inst23:          concrete_constant(inst26)
-// CHECK:STDOUT:       inst24:          concrete_constant(inst26)
-// CHECK:STDOUT:       inst25:          concrete_constant(inst25)
-// CHECK:STDOUT:       inst26:          concrete_constant(inst26)
-// CHECK:STDOUT:       inst27:          concrete_constant(inst26)
+// CHECK:STDOUT:       'inst(TypeType)':  concrete_constant(inst(TypeType))
+// CHECK:STDOUT:       'inst(Package)':   concrete_constant(inst(Package))
+// CHECK:STDOUT:       inst70000010:    concrete_constant(inst70000010)
+// CHECK:STDOUT:       inst70000011:    concrete_constant(inst70000014)
+// CHECK:STDOUT:       inst70000012:    concrete_constant(inst70000012)
+// CHECK:STDOUT:       inst70000013:    concrete_constant(inst70000013)
+// CHECK:STDOUT:       inst70000014:    concrete_constant(inst70000014)
+// CHECK:STDOUT:       inst70000015:    concrete_constant(inst70000010)
+// CHECK:STDOUT:       inst70000016:    concrete_constant(inst70000019)
+// CHECK:STDOUT:       inst70000017:    concrete_constant(inst70000019)
+// CHECK:STDOUT:       inst70000018:    concrete_constant(inst70000018)
+// CHECK:STDOUT:       inst70000019:    concrete_constant(inst70000019)
+// CHECK:STDOUT:       inst7000001A:    concrete_constant(inst70000019)
 // CHECK:STDOUT:     symbolic_constants: {}
 // CHECK:STDOUT:   inst_blocks:
 // CHECK:STDOUT:     inst_block_empty: {}
 // CHECK:STDOUT:     exports:
-// CHECK:STDOUT:       0:               inst18
+// CHECK:STDOUT:       0:               inst70000011
+// CHECK:STDOUT:     generated:       {}
 // CHECK:STDOUT:     imports:
-// CHECK:STDOUT:       0:               inst17
-// CHECK:STDOUT:       1:               inst23
-// CHECK:STDOUT:       2:               inst24
+// CHECK:STDOUT:       0:               inst70000010
+// CHECK:STDOUT:       1:               inst70000016
+// CHECK:STDOUT:       2:               inst70000017
 // CHECK:STDOUT:     global_init:     {}
-// CHECK:STDOUT:     inst_block4:     {}
-// CHECK:STDOUT:     inst_block5:
-// CHECK:STDOUT:       0:               inst22
-// CHECK:STDOUT:       1:               inst27
-// CHECK:STDOUT:       2:               inst28
-// CHECK:STDOUT:       3:               inst29
-// CHECK:STDOUT:     inst_block6:
-// CHECK:STDOUT:       0:               inst15
-// CHECK:STDOUT:       1:               inst16
-// CHECK:STDOUT:       2:               inst18
+// CHECK:STDOUT:     extra_global_variables: {}
+// CHECK:STDOUT:     inst_block70000006: {}
+// CHECK:STDOUT:     inst_block70000007:
+// CHECK:STDOUT:       0:               inst70000015
+// CHECK:STDOUT:       1:               inst7000001A
+// CHECK:STDOUT:       2:               inst7000001B
+// CHECK:STDOUT:       3:               inst7000001C
+// CHECK:STDOUT:     inst_block70000008:
+// CHECK:STDOUT:       0:               inst(Package)
+// CHECK:STDOUT:       1:               inst7000000F
+// CHECK:STDOUT:       2:               inst70000011
+// CHECK:STDOUT:   value_stores:
+// CHECK:STDOUT:     shared_values:
+// CHECK:STDOUT:       ints:            {}
+// CHECK:STDOUT:       reals:           {}
+// CHECK:STDOUT:       floats:          {}
+// CHECK:STDOUT:       identifiers:
+// CHECK:STDOUT:         identifier0:     B
+// CHECK:STDOUT:         identifier1:     A
+// CHECK:STDOUT:       strings:         {}
 // CHECK:STDOUT: ...

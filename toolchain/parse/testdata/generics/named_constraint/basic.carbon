@@ -8,26 +8,40 @@
 // TIP: To dump output, run:
 // TIP:   bazel run //toolchain/testing:file_test -- --dump_output --file_tests=toolchain/parse/testdata/generics/named_constraint/basic.carbon
 
-constraint Foo {
-  fn Baz();
+// --- empty.carbon
+
+constraint Empty {}
+
+// --- with_require.carbon
+
+constraint WithRequire {
+  // TODO: Add a require statement.
 }
+
+// --- forward_decl.carbon
 
 constraint ForwardDeclared;
 
-// CHECK:STDOUT: - filename: basic.carbon
-// CHECK:STDOUT:   parse_tree: [
-// CHECK:STDOUT:     {kind: 'FileStart', text: ''},
-// CHECK:STDOUT:         {kind: 'NamedConstraintIntroducer', text: 'constraint'},
-// CHECK:STDOUT:         {kind: 'IdentifierNameNotBeforeParams', text: 'Foo'},
-// CHECK:STDOUT:       {kind: 'NamedConstraintDefinitionStart', text: '{', subtree_size: 3},
-// CHECK:STDOUT:         {kind: 'FunctionIntroducer', text: 'fn'},
-// CHECK:STDOUT:         {kind: 'IdentifierNameBeforeParams', text: 'Baz'},
-// CHECK:STDOUT:           {kind: 'ExplicitParamListStart', text: '('},
-// CHECK:STDOUT:         {kind: 'ExplicitParamList', text: ')', subtree_size: 2},
-// CHECK:STDOUT:       {kind: 'FunctionDecl', text: ';', subtree_size: 5},
-// CHECK:STDOUT:     {kind: 'NamedConstraintDefinition', text: '}', subtree_size: 9},
-// CHECK:STDOUT:       {kind: 'NamedConstraintIntroducer', text: 'constraint'},
-// CHECK:STDOUT:       {kind: 'IdentifierNameNotBeforeParams', text: 'ForwardDeclared'},
-// CHECK:STDOUT:     {kind: 'NamedConstraintDecl', text: ';', subtree_size: 3},
-// CHECK:STDOUT:     {kind: 'FileEnd', text: ''},
-// CHECK:STDOUT:   ]
+// CHECK:STDOUT: - filename: empty.carbon
+// CHECK:STDOUT:   ╭─FileStart ''
+// CHECK:STDOUT:   │   ╭─NamedConstraintIntroducer 'constraint'
+// CHECK:STDOUT:   │   ├─IdentifierNameNotBeforeSignature 'Empty'
+// CHECK:STDOUT:   │ ╭─NamedConstraintDefinitionStart '{'
+// CHECK:STDOUT:   ├─NamedConstraintDefinition '}'
+// CHECK:STDOUT:   ├─FileEnd ''
+// CHECK:STDOUT:   (root)
+// CHECK:STDOUT: - filename: with_require.carbon
+// CHECK:STDOUT:   ╭─FileStart ''
+// CHECK:STDOUT:   │   ╭─NamedConstraintIntroducer 'constraint'
+// CHECK:STDOUT:   │   ├─IdentifierNameNotBeforeSignature 'WithRequire'
+// CHECK:STDOUT:   │ ╭─NamedConstraintDefinitionStart '{'
+// CHECK:STDOUT:   ├─NamedConstraintDefinition '}'
+// CHECK:STDOUT:   ├─FileEnd ''
+// CHECK:STDOUT:   (root)
+// CHECK:STDOUT: - filename: forward_decl.carbon
+// CHECK:STDOUT:   ╭─FileStart ''
+// CHECK:STDOUT:   │ ╭─NamedConstraintIntroducer 'constraint'
+// CHECK:STDOUT:   │ ├─IdentifierNameNotBeforeSignature 'ForwardDeclared'
+// CHECK:STDOUT:   ├─NamedConstraintDecl ';'
+// CHECK:STDOUT:   ├─FileEnd ''
+// CHECK:STDOUT:   (root)

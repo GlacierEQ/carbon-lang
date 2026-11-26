@@ -5,20 +5,25 @@
 #ifndef CARBON_TOOLCHAIN_LOWER_SPECIFIC_COALESCER_H_
 #define CARBON_TOOLCHAIN_LOWER_SPECIFIC_COALESCER_H_
 
+#include "common/set.h"
 #include "llvm/Support/BLAKE3.h"
 #include "toolchain/lower/context.h"
 #include "toolchain/sem_ir/ids.h"
 
 namespace Carbon::Lower {
 
+struct FunctionInfo;
+
 // Coalescing functionality for lowering fewer specifics of the same generic.
 class SpecificCoalescer {
  public:
   using LoweredSpecificsStore =
       FixedSizeValueStore<SemIR::GenericId,
-                          llvm::SmallVector<SemIR::SpecificId>>;
+                          llvm::SmallVector<SemIR::SpecificId>,
+                          Tag<SemIR::CheckIRId>>;
   using LoweredLlvmFunctionStore =
-      FixedSizeValueStore<SemIR::SpecificId, llvm::Function*>;
+      FixedSizeValueStore<SemIR::SpecificId, std::optional<FunctionInfo>,
+                          Tag<SemIR::CheckIRId>>;
 
   // Describes a specific function's body fingerprint.
   struct SpecificFunctionFingerprint {
@@ -83,7 +88,7 @@ class SpecificCoalescer {
   // found, if the two specifics given as arguments are found to be equivalent.
   auto AreFunctionBodiesEquivalent(
       SemIR::SpecificId specific_id1, SemIR::SpecificId specific_id2,
-      Set<std::pair<SemIR::SpecificId, SemIR::SpecificId>>&
+      SetBase<std::pair<SemIR::SpecificId, SemIR::SpecificId>>&
           visited_equivalent_specifics) -> bool;
 
   // Given an equivalent pair of specifics, updates the canonical specific to
@@ -114,13 +119,13 @@ class SpecificCoalescer {
   // checks entry already existed if it cannot be inserted.
   auto InsertPair(
       SemIR::SpecificId specific_id1, SemIR::SpecificId specific_id2,
-      Set<std::pair<SemIR::SpecificId, SemIR::SpecificId>>& set_of_pairs)
+      SetBase<std::pair<SemIR::SpecificId, SemIR::SpecificId>>& set_of_pairs)
       -> bool;
 
   // Checks if a pair is contained into a set of pairs, in canonical form.
   auto ContainsPair(
       SemIR::SpecificId specific_id1, SemIR::SpecificId specific_id2,
-      const Set<std::pair<SemIR::SpecificId, SemIR::SpecificId>>& set_of_pairs)
+      SetView<std::pair<SemIR::SpecificId, SemIR::SpecificId>> set_of_pairs)
       -> bool;
 
   // The optional vlog stream.
@@ -128,11 +133,13 @@ class SpecificCoalescer {
 
   // For specifics that exist in lowered_specifics, a hash of their function
   // type information.
-  FixedSizeValueStore<SemIR::SpecificId, llvm::BLAKE3Result<32>>
+  FixedSizeValueStore<SemIR::SpecificId, llvm::BLAKE3Result<32>,
+                      Tag<SemIR::CheckIRId>>
       lowered_specifics_type_fingerprint_;
 
   // This is initialized and populated while lowering a specific.
-  FixedSizeValueStore<SemIR::SpecificId, SpecificFunctionFingerprint>
+  FixedSizeValueStore<SemIR::SpecificId, SpecificFunctionFingerprint,
+                      Tag<SemIR::CheckIRId>>
       lowered_specific_fingerprint_;
 
   // Equivalent specifics that have been found. For each specific, this points
@@ -142,12 +149,13 @@ class SpecificCoalescer {
   //
   // Entries are initialized to `SpecificId::None`, which defines that there is
   // no other equivalent specific to this `SpecificId`.
-  FixedSizeValueStore<SemIR::SpecificId, SemIR::SpecificId>
+  FixedSizeValueStore<SemIR::SpecificId, SemIR::SpecificId,
+                      Tag<SemIR::CheckIRId>>
       equivalent_specifics_;
 
   // Non-equivalent specifics found.
   // TODO: Revisit this due to its quadratic space growth.
-  Set<std::pair<SemIR::SpecificId, SemIR::SpecificId>>
+  Set<std::pair<SemIR::SpecificId, SemIR::SpecificId>, 16>
       non_equivalent_specifics_;
 };
 

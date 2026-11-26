@@ -86,13 +86,13 @@ class ConstantEvalResult {
   bool same_phase_as_inst_;
 };
 
-constexpr ConstantEvalResult ConstantEvalResult::Error =
+inline constexpr ConstantEvalResult ConstantEvalResult::Error =
     Existing(SemIR::ErrorInst::ConstantId);
 
-constexpr ConstantEvalResult ConstantEvalResult::NotConstant =
+inline constexpr ConstantEvalResult ConstantEvalResult::NotConstant =
     ConstantEvalResult(SemIR::ConstantId::NotConstant);
 
-constexpr ConstantEvalResult ConstantEvalResult::TODO = NotConstant;
+inline constexpr ConstantEvalResult ConstantEvalResult::TODO = NotConstant;
 
 // Implementation details to compute the type of the `EvalConstantInst`
 // functions.
@@ -105,6 +105,7 @@ constexpr auto ConstantKindHasEvalConstantInst(SemIR::InstConstantKind kind)
   switch (kind) {
     case SemIR::InstConstantKind::Never:
     case SemIR::InstConstantKind::InstAction:
+    case SemIR::InstConstantKind::MultiInstAction:
     case SemIR::InstConstantKind::WheneverPossible:
     case SemIR::InstConstantKind::Always:
     case SemIR::InstConstantKind::AlwaysUnique:
@@ -113,6 +114,7 @@ constexpr auto ConstantKindHasEvalConstantInst(SemIR::InstConstantKind kind)
     case SemIR::InstConstantKind::Indirect:
     case SemIR::InstConstantKind::SymbolicOnly:
     case SemIR::InstConstantKind::SymbolicOrReference:
+    case SemIR::InstConstantKind::TemplateOnly:
     case SemIR::InstConstantKind::Conditional:
     case SemIR::InstConstantKind::ConditionalUnique:
       return true;
@@ -124,7 +126,7 @@ constexpr auto ConstantKindHasEvalConstantInst(SemIR::InstConstantKind kind)
 template <typename InstT, bool HasFn, bool HasInstId>
 struct FunctionTypeForEvalConstantInstImpl {
   // By default, we want no `EvalConstantInst` function at all. But we can't
-  // express that, so use the type `auto () -> voic` as a placaeholder.
+  // express that, so use the type `auto () -> void` as a placeholder.
   using Type = auto() -> void;
 };
 template <typename InstT>
@@ -139,11 +141,10 @@ struct FunctionTypeForEvalConstantInstImpl<InstT, true, true> {
       -> ConstantEvalResult;
 };
 template <typename InstT>
-using FunctionTypeForEvalConstantInst =
-    typename FunctionTypeForEvalConstantInstImpl<
-        InstT, ConstantKindHasEvalConstantInst(InstT::Kind.constant_kind()),
-        InstT::Kind.constant_needs_inst_id() !=
-            SemIR::InstConstantNeedsInstIdKind::No>::Type;
+using FunctionTypeForEvalConstantInst = FunctionTypeForEvalConstantInstImpl<
+    InstT, ConstantKindHasEvalConstantInst(InstT::Kind.constant_kind()),
+    InstT::Kind.constant_needs_inst_id() !=
+        SemIR::InstConstantNeedsInstIdKind::No>::Type;
 
 }  // namespace Internal
 
@@ -163,6 +164,7 @@ auto EvalConstantInst() -> void = delete;
 // - InstConstantKind::Indirect
 // - InstConstantKind::SymbolicOnly
 // - InstConstantKind::SymbolicOrReference
+// - InstConstantKind::TemplateOnly
 // - InstConstantKind::Conditional
 // - InstConstantKind::ConditionalUnique
 //

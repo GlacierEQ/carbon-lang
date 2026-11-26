@@ -43,7 +43,7 @@ struct LeafNode {
 //
 // Each of these types should start with a `static constexpr Kind` member
 // initialized by calling `Define` on the corresponding `NodeKind`, and passing
-// in the `NodeCategory` of that kind.  This will both associate the category
+// in the `NodeCategory` of that kind. This will both associate the category
 // with the node kind and create the necessary kind object for the typed node.
 //
 // This should be followed by field declarations that describe the child nodes,
@@ -127,22 +127,19 @@ using FileEnd = LeafNode<NodeKind::FileEnd, Lex::FileEndTokenIndex>;
 using EmptyDecl =
     LeafNode<NodeKind::EmptyDecl, Lex::SemiTokenIndex, NodeCategory::Decl>;
 
-// A name in a non-expression context, such as a declaration, that is known
-// to be followed by parameters.
-using IdentifierNameBeforeParams =
-    LeafNode<NodeKind::IdentifierNameBeforeParams, Lex::IdentifierTokenIndex,
-             NodeCategory::MemberName | NodeCategory::NonExprName>;
-using KeywordNameBeforeParams =
-    LeafNode<NodeKind::KeywordNameBeforeParams, Lex::TokenIndex,
+// A name that may be immediately followed by a signature (i.e. parameter lists
+// and/or a return specifier). There may be false positives, because we make
+// this determination based on the context and a single token of lookahead.
+using IdentifierNameMaybeBeforeSignature =
+    LeafNode<NodeKind::IdentifierNameMaybeBeforeSignature,
+             Lex::IdentifierTokenIndex,
              NodeCategory::MemberName | NodeCategory::NonExprName>;
 
-// A name in a non-expression context, such as a declaration, that is known
-// to not be followed by parameters.
-using IdentifierNameNotBeforeParams =
-    LeafNode<NodeKind::IdentifierNameNotBeforeParams, Lex::IdentifierTokenIndex,
-             NodeCategory::MemberName | NodeCategory::NonExprName>;
-using KeywordNameNotBeforeParams =
-    LeafNode<NodeKind::KeywordNameNotBeforeParams, Lex::TokenIndex,
+// A name that is known not to be immediately followed by a signature (i.e.
+// parameter lists and/or a return specifier).
+using IdentifierNameNotBeforeSignature =
+    LeafNode<NodeKind::IdentifierNameNotBeforeSignature,
+             Lex::IdentifierTokenIndex,
              NodeCategory::MemberName | NodeCategory::NonExprName>;
 
 // A name in an expression context.
@@ -172,23 +169,18 @@ using UnderscoreName =
     LeafNode<NodeKind::UnderscoreName, Lex::UnderscoreTokenIndex,
              NodeCategory::NonExprName>;
 
-// A name qualifier with parameters, such as `A(T:! type).` or `A[T:! type](N:!
-// T).`.
+// The `_` token, when used as the field in a struct pattern.
+using PatternListUnderscoreField =
+    LeafNode<NodeKind::PatternListUnderscoreField, Lex::UnderscoreTokenIndex>;
+
+// A name qualifier with parameters, such as `A(T: type).` or
+// `A[T: type](N: T).`.
 struct IdentifierNameQualifierWithParams {
   static constexpr auto Kind =
       NodeKind::IdentifierNameQualifierWithParams.Define(
-          {.bracketed_by = IdentifierNameBeforeParams::Kind});
+          {.bracketed_by = IdentifierNameMaybeBeforeSignature::Kind});
 
-  IdentifierNameBeforeParamsId name;
-  std::optional<ImplicitParamListId> implicit_params;
-  std::optional<ExplicitParamListId> params;
-  Lex::PeriodTokenIndex token;
-};
-struct KeywordNameQualifierWithParams {
-  static constexpr auto Kind = NodeKind::KeywordNameQualifierWithParams.Define(
-      {.bracketed_by = KeywordNameBeforeParams::Kind});
-
-  KeywordNameBeforeParamsId name;
+  IdentifierNameMaybeBeforeSignatureId name;
   std::optional<ImplicitParamListId> implicit_params;
   std::optional<ExplicitParamListId> params;
   Lex::PeriodTokenIndex token;
@@ -198,26 +190,17 @@ struct KeywordNameQualifierWithParams {
 struct IdentifierNameQualifierWithoutParams {
   static constexpr auto Kind =
       NodeKind::IdentifierNameQualifierWithoutParams.Define(
-          {.bracketed_by = IdentifierNameNotBeforeParams::Kind});
+          {.bracketed_by = IdentifierNameNotBeforeSignature::Kind});
 
-  IdentifierNameNotBeforeParamsId name;
-  Lex::PeriodTokenIndex token;
-};
-struct KeywordNameQualifierWithoutParams {
-  static constexpr auto Kind =
-      NodeKind::KeywordNameQualifierWithoutParams.Define(
-          {.bracketed_by = KeywordNameNotBeforeParams::Kind});
-
-  KeywordNameNotBeforeParamsId name;
+  IdentifierNameNotBeforeSignatureId name;
   Lex::PeriodTokenIndex token;
 };
 
-// A complete name in a declaration: `A.C(T:! type).F(n: i32)`.
+// A complete name in a declaration: `A.C(T: type).F(n: i32)`.
 // Note that this includes the parameters of the entity itself.
 struct DeclName {
-  llvm::SmallVector<NodeIdOneOf<
-      IdentifierNameQualifierWithParams, IdentifierNameQualifierWithoutParams,
-      KeywordNameQualifierWithParams, KeywordNameQualifierWithoutParams>>
+  llvm::SmallVector<NodeIdOneOf<IdentifierNameQualifierWithParams,
+                                IdentifierNameQualifierWithoutParams>>
       qualifiers;
   AnyNonExprNameId name;
   std::optional<ImplicitParamListId> implicit_params;
@@ -227,13 +210,13 @@ struct DeclName {
 // Library, package, import, export
 // --------------------------------
 
-// The `package` keyword in an expression.
-using PackageExpr =
-    LeafNode<NodeKind::PackageExpr, Lex::PackageTokenIndex, NodeCategory::Expr>;
-
-// The `Core` keyword in an expression.
+// Various keywords in an expression.
 using CoreNameExpr =
     LeafNode<NodeKind::CoreNameExpr, Lex::CoreTokenIndex, NodeCategory::Expr>;
+using CppNameExpr =
+    LeafNode<NodeKind::CppNameExpr, Lex::CppTokenIndex, NodeCategory::Expr>;
+using PackageExpr =
+    LeafNode<NodeKind::PackageExpr, Lex::PackageTokenIndex, NodeCategory::Expr>;
 
 // The name of a package or library for `package`, `import`, and `library`.
 using IdentifierPackageName =
@@ -241,6 +224,8 @@ using IdentifierPackageName =
              NodeCategory::PackageName>;
 using CorePackageName = LeafNode<NodeKind::CorePackageName, Lex::CoreTokenIndex,
                                  NodeCategory::PackageName>;
+using CppPackageName = LeafNode<NodeKind::CppPackageName, Lex::CppTokenIndex,
+                                NodeCategory::PackageName>;
 using LibraryName =
     LeafNode<NodeKind::LibraryName, Lex::StringLiteralTokenIndex>;
 using DefaultLibrary =
@@ -268,6 +253,18 @@ struct InlineImportSpecifier {
 
   Lex::InlineTokenIndex token;
   InlineImportBodyId body;
+};
+
+using InlineIntroducer =
+    LeafNode<NodeKind::InlineIntroducer, Lex::InlineTokenIndex>;
+struct InlineCppDecl {
+  static constexpr auto Kind = NodeKind::InlineCppDecl.Define(
+      {.category = NodeCategory::Decl, .bracketed_by = InlineIntroducer::Kind});
+
+  InlineIntroducerId introducer;
+  CppNameExprId cpp_name;
+  InlineImportBodyId body;
+  Lex::SemiTokenIndex token;
 };
 
 // First line of the file, such as:
@@ -326,6 +323,31 @@ struct ExportDecl {
   Lex::SemiTokenIndex token;
 };
 
+// MatchFirst nodes
+// ---------------
+
+using MatchFirstIntroducer =
+    LeafNode<NodeKind::MatchFirstIntroducer, Lex::MatchFirstTokenIndex>;
+
+struct MatchFirstDefinitionStart {
+  static constexpr auto Kind = NodeKind::MatchFirstDefinitionStart.Define(
+      {.bracketed_by = MatchFirstIntroducer::Kind});
+  MatchFirstIntroducerId introducer;
+  llvm::SmallVector<AnyModifierId> modifiers;
+  Lex::OpenCurlyBraceTokenIndex token;
+};
+
+// A match_first block: `match_first { ... }`.
+struct MatchFirst {
+  static constexpr auto Kind = NodeKind::MatchFirst.Define(
+      {.category = NodeCategory::Decl,
+       .bracketed_by = MatchFirstDefinitionStart::Kind});
+
+  MatchFirstDefinitionStartId start;
+  llvm::SmallVector<AnyDeclId> members;
+  Lex::CloseCurlyBraceTokenIndex token;
+};
+
 // Namespace nodes
 // ---------------
 
@@ -346,23 +368,117 @@ struct Namespace {
 // Pattern nodes
 // -------------
 
-// A pattern binding, such as `name: Type`, that isn't inside a `var` pattern.
+// An unused pattern: `unused pattern`.
+struct UnusedPattern {
+  static constexpr auto Kind = NodeKind::UnusedPattern.Define(
+      {.category = NodeCategory::Pattern, .child_count = 1});
+
+  Lex::UnusedTokenIndex token;
+  AnyPatternId inner;
+};
+
+using DefaultValueUnspecified =
+    LeafNode<NodeKind::DefaultValueUnspecified, Lex::UnderscoreTokenIndex,
+             NodeCategory::Expr>;
+
+struct DefaultValueExprStart {
+  static constexpr auto Kind =
+      NodeKind::DefaultValueExprStart.Define({.child_count = 0});
+  // This is a virtual token. The `=` token is owned by the
+  // DefaultValuePattern node.
+  Lex::EqualTokenIndex token;
+};
+
+// A pattern with a default value specified: `pattern = expr`.
+struct DefaultValuePattern {
+  static constexpr auto Kind = NodeKind::DefaultValuePattern.Define(
+      {.category = NodeCategory::Pattern, .child_count = 3});
+
+  AnyPatternId pattern;
+  Lex::EqualTokenIndex token;
+  DefaultValueExprStartId start;
+  AnyExprId default_value_expr;
+};
+
+// A ref binding name: `ref name`.
+struct RefBindingName {
+  static constexpr auto Kind =
+      NodeKind::RefBindingName.Define({.child_count = 1});
+
+  Lex::RefTokenIndex token;
+  AnyRuntimeBindingPatternName name;
+};
+
+// An explicit `runtime` keyword on a runtime binding: `runtime name`. The
+// keyword is preserved so its token is accounted for and the check phase can
+// see that the binding's phase was written explicitly. It is only meaningful
+// where it overrides a generic contextual default; where it is redundant or
+// invalid it is diagnosed (by the parser or by the check phase), but the
+// binding remains well-formed.
+struct RuntimeBindingName {
+  static constexpr auto Kind =
+      NodeKind::RuntimeBindingName.Define({.child_count = 1});
+
+  Lex::RuntimeTokenIndex token;
+  AnyRuntimeBindingPatternName name;
+};
+
+struct BindingPatternTypeStart {
+  static constexpr auto Kind =
+      NodeKind::BindingPatternTypeStart.Define({.child_count = 0});
+  // This is a virtual token. The `:` or `:?` token is owned by the enclosing
+  // BindingPattern node.
+  Lex::TokenIndex token;
+};
+
+// A binding pattern, such as `name: Type`, that isn't inside a `var` pattern.
 struct LetBindingPattern {
   static constexpr auto Kind = NodeKind::LetBindingPattern.Define(
-      {.category = NodeCategory::Pattern, .child_count = 2});
+      {.category = NodeCategory::Pattern, .child_count = 3});
 
-  AnyRuntimeBindingPatternName name;
+  // TODO: is there some way to reuse AnyRuntimeBindingPatternName here?
+  NodeIdOneOf<IdentifierNameNotBeforeSignature, SelfValueName, UnderscoreName,
+              RefBindingName, RuntimeBindingName>
+      name;
+  BindingPatternTypeStartId introducer;
   Lex::ColonTokenIndex token;
   AnyExprId type;
 };
 
-// A pattern binding, such as `name: Type`, that is inside a `var` pattern.
+// A `self` binding whose type is omitted, such as `fn F(self)` or
+// `fn F(ref self)`. The type is implicitly `Self`; checking treats this exactly
+// like a `self: Self` binding. There is no type node, so the whole binding
+// sits on the one `self` token.
+struct SelfBindingPattern {
+  static constexpr auto Kind = NodeKind::SelfBindingPattern.Define(
+      {.category = NodeCategory::Pattern, .child_count = 1});
+
+  Lex::SelfValueIdentifierTokenIndex token;
+  NodeIdOneOf<SelfValueName, RefBindingName> name;
+};
+
+// A binding pattern, such as `name: Type`, that is inside a `var` pattern.
 struct VarBindingPattern {
   static constexpr auto Kind = NodeKind::VarBindingPattern.Define(
-      {.category = NodeCategory::Pattern, .child_count = 2});
+      {.category = NodeCategory::Pattern, .child_count = 3});
+
+  // TODO: is there some way to reuse AnyRuntimeBindingPatternName here?
+  NodeIdOneOf<IdentifierNameNotBeforeSignature, SelfValueName, UnderscoreName,
+              RuntimeBindingName>
+      name;
+  BindingPatternTypeStartId introducer;
+  Lex::ColonTokenIndex token;
+  AnyExprId type;
+};
+
+// A form binding pattern, such as `name:? Form`.
+struct FormBindingPattern {
+  static constexpr auto Kind = NodeKind::FormBindingPattern.Define(
+      {.category = NodeCategory::Pattern, .child_count = 3});
 
   AnyRuntimeBindingPatternName name;
-  Lex::ColonTokenIndex token;
+  BindingPatternTypeStartId introducer;
+  Lex::ColonQuestionTokenIndex token;
   AnyExprId type;
 };
 
@@ -375,32 +491,46 @@ struct TemplateBindingName {
   AnyRuntimeBindingPatternName name;
 };
 
-// `name:! Type`
-struct CompileTimeBindingPattern {
-  static constexpr auto Kind = NodeKind::CompileTimeBindingPattern.Define(
-      {.category = NodeCategory::Pattern, .child_count = 2});
-
-  // TODO: is there some way to reuse AnyRuntimeBindingPatternName here?
-  NodeIdOneOf<IdentifierNameNotBeforeParams, SelfValueName, UnderscoreName,
-              TemplateBindingName>
-      name;
-  Lex::ColonExclaimTokenIndex token;
-  AnyExprId type;
+struct CompileTimeBindingPatternTypeStart {
+  static constexpr auto Kind =
+      NodeKind::CompileTimeBindingPatternTypeStart.Define({.child_count = 0});
+  // This is a virtual token. The `:` token is owned by the
+  // CompileTimeBindingPattern node.
+  Lex::ColonTokenIndex token;
 };
 
-// An address-of binding: `addr self: Self*`.
-struct Addr {
-  static constexpr auto Kind = NodeKind::Addr.Define(
-      {.category = NodeCategory::Pattern, .child_count = 1});
+// `name: Type` in a context where the binding is a checked or template generic
+// (for example, a deduced `[]` parameter, a parameter of a compile-time entity,
+// or an explicit parameter marked `generic`/`template`).
+struct CompileTimeBindingPattern {
+  static constexpr auto Kind = NodeKind::CompileTimeBindingPattern.Define(
+      {.category = NodeCategory::Pattern, .child_count = 3});
 
-  Lex::AddrTokenIndex token;
-  AnyPatternId inner;
+  // TODO: is there some way to reuse AnyRuntimeBindingPatternName here?
+  NodeIdOneOf<IdentifierNameNotBeforeSignature, SelfValueName, UnderscoreName,
+              TemplateBindingName>
+      name;
+  CompileTimeBindingPatternTypeStartId introducer;
+  Lex::ColonTokenIndex token;
+  AnyExprId type;
 };
 
 using TuplePatternStart =
     LeafNode<NodeKind::TuplePatternStart, Lex::OpenParenTokenIndex>;
 using PatternListComma =
     LeafNode<NodeKind::PatternListComma, Lex::CommaTokenIndex>;
+
+// A parenthesized pattern that isn't an explicit parameter list.
+struct ParenPattern {
+  static constexpr auto Kind =
+      NodeKind::ParenPattern.Define({.category = NodeCategory::Pattern,
+                                     .bracketed_by = TuplePatternStart::Kind,
+                                     .child_count = 2});
+
+  TuplePatternStartId left_paren;
+  AnyPatternId inner;
+  Lex::CloseParenTokenIndex token;
+};
 
 // A tuple pattern that isn't an explicit parameter list: `(a: i32, b: i32)`.
 struct TuplePattern {
@@ -429,7 +559,7 @@ struct ExplicitParamList {
 using ImplicitParamListStart = LeafNode<NodeKind::ImplicitParamListStart,
                                         Lex::OpenSquareBracketTokenIndex>;
 
-// An implicit parameter list: `[T:! type, self: Self]`.
+// An implicit parameter list: `[T: type]`.
 struct ImplicitParamList {
   static constexpr auto Kind = NodeKind::ImplicitParamList.Define(
       {.bracketed_by = ImplicitParamListStart::Kind});
@@ -447,9 +577,19 @@ using FunctionIntroducer =
 
 // A return type: `-> i32`.
 struct ReturnType {
-  static constexpr auto Kind = NodeKind::ReturnType.Define({.child_count = 1});
+  static constexpr auto Kind = NodeKind::ReturnType.Define(
+      {.category = NodeCategory::ReturnSpecifier, .child_count = 1});
 
   Lex::MinusGreaterTokenIndex token;
+  AnyExprId type;
+};
+
+// A return form: `->? form(var i32)`
+struct ReturnForm {
+  static constexpr auto Kind = NodeKind::ReturnForm.Define(
+      {.category = NodeCategory::ReturnSpecifier, .child_count = 1});
+
+  Lex::MinusGreaterQuestionTokenIndex token;
   AnyExprId type;
 };
 
@@ -463,7 +603,7 @@ struct FunctionSignature {
   FunctionIntroducerId introducer;
   llvm::SmallVector<AnyModifierId> modifiers;
   DeclName name;
-  std::optional<ReturnTypeId> return_type;
+  std::optional<AnyReturnSpecifierId> return_type;
   TokenKind token;
 };
 
@@ -482,6 +622,22 @@ struct FunctionDefinition {
   FunctionDefinitionStartId signature;
   llvm::SmallVector<AnyStatementId> body;
   Lex::CloseCurlyBraceTokenIndex token;
+};
+
+using FunctionTerseDefinitionStart =
+    FunctionSignature<NodeKind::FunctionTerseDefinitionStart,
+                      Lex::EqualGreaterTokenIndex, NodeCategory::None>;
+
+// A terse function definition: `fn F() => expr;`.
+struct FunctionTerseDefinition {
+  static constexpr auto Kind = NodeKind::FunctionTerseDefinition.Define(
+      {.category = NodeCategory::Decl,
+       .bracketed_by = FunctionTerseDefinitionStart::Kind,
+       .child_count = 2});
+
+  FunctionTerseDefinitionStartId signature;
+  AnyExprId body;
+  Lex::SemiTokenIndex token;
 };
 
 using BuiltinFunctionDefinitionStart =
@@ -545,6 +701,44 @@ struct LetDecl {
   Lex::SemiTokenIndex token;
 };
 
+// Associated constant nodes
+//
+// TODO: remove these nodes and parse associated constants as regular
+// `let`s instead. This will make associated constant parsing mirror how
+// class vars are handled; see
+// https://github.com/carbon-language/carbon-lang/pull/7188.
+using AssociatedConstantIntroducer =
+    LeafNode<NodeKind::AssociatedConstantIntroducer, Lex::LetTokenIndex>;
+using AssociatedConstantInitializer =
+    LeafNode<NodeKind::AssociatedConstantInitializer, Lex::EqualTokenIndex>;
+
+struct AssociatedConstantNameAndType {
+  static constexpr auto Kind = NodeKind::AssociatedConstantNameAndType.Define(
+      {.category = NodeCategory::Pattern, .child_count = 2});
+
+  AnyRuntimeBindingPatternName name;
+  Lex::ColonTokenIndex token;
+  AnyExprId type;
+};
+
+// An associated constant declaration: `let a: i32;`.
+struct AssociatedConstantDecl {
+  static constexpr auto Kind = NodeKind::AssociatedConstantDecl.Define(
+      {.category = NodeCategory::Decl,
+       .bracketed_by = AssociatedConstantIntroducer::Kind});
+
+  AssociatedConstantIntroducerId introducer;
+  llvm::SmallVector<AnyModifierId> modifiers;
+  AssociatedConstantNameAndTypeId pattern;
+
+  struct Initializer {
+    AssociatedConstantInitializerId equals;
+    AnyExprId initializer;
+  };
+  std::optional<Initializer> initializer;
+  Lex::SemiTokenIndex token;
+};
+
 // `var` nodes
 // -----------
 
@@ -575,35 +769,6 @@ struct VariableDecl {
   Lex::SemiTokenIndex token;
 };
 
-using FieldIntroducer = LeafNode<NodeKind::FieldIntroducer, Lex::VarTokenIndex>;
-using FieldInitializer =
-    LeafNode<NodeKind::FieldInitializer, Lex::EqualTokenIndex>;
-
-struct FieldNameAndType {
-  static constexpr auto Kind =
-      NodeKind::FieldNameAndType.Define({.child_count = 2});
-
-  IdentifierNameNotBeforeParamsId name;
-  Lex::ColonTokenIndex token;
-  AnyExprId type;
-};
-
-struct FieldDecl {
-  static constexpr auto Kind = NodeKind::FieldDecl.Define(
-      {.category = NodeCategory::Decl, .bracketed_by = FieldIntroducer::Kind});
-
-  FieldIntroducerId introducer;
-  llvm::SmallVector<AnyModifierId> modifiers;
-  FieldNameAndTypeId name_and_type;
-
-  struct Initializer {
-    FieldInitializerId equals;
-    AnyExprId value;
-  };
-  std::optional<Initializer> initializer;
-  Lex::SemiTokenIndex token;
-};
-
 // A `var` pattern.
 struct VariablePattern {
   static constexpr auto Kind = NodeKind::VariablePattern.Define(
@@ -627,6 +792,49 @@ struct CodeBlock {
   CodeBlockStartId left_brace;
   llvm::SmallVector<AnyStatementId> statements;
   Lex::CloseCurlyBraceTokenIndex token;
+};
+
+using LambdaIntroducer =
+    LeafNode<NodeKind::LambdaIntroducer, Lex::FnTokenIndex>;
+
+template <const NodeKind& KindT, typename TokenKind>
+struct LambdaSignature {
+  static constexpr auto Kind =
+      KindT.Define({.bracketed_by = LambdaIntroducer::Kind});
+
+  LambdaIntroducerId introducer;
+  std::optional<ImplicitParamListId> implicit_params;
+  std::optional<ExplicitParamListId> explicit_params;
+  std::optional<AnyReturnSpecifierId> return_type;
+  TokenKind token;
+};
+
+using LambdaDefinitionStart = LambdaSignature<NodeKind::LambdaDefinitionStart,
+                                              Lex::OpenCurlyBraceTokenIndex>;
+
+struct Lambda {
+  static constexpr auto Kind =
+      NodeKind::Lambda.Define({.category = NodeCategory::Expr,
+                               .bracketed_by = LambdaDefinitionStart::Kind});
+
+  LambdaDefinitionStartId signature;
+  llvm::SmallVector<AnyStatementId> body;
+  Lex::CloseCurlyBraceTokenIndex token;
+};
+
+using LambdaTerseDefinitionStart =
+    LambdaSignature<NodeKind::LambdaTerseDefinitionStart,
+                    Lex::EqualGreaterTokenIndex>;
+
+struct LambdaTerseDefinition {
+  static constexpr auto Kind = NodeKind::LambdaTerseDefinition.Define(
+      {.category = NodeCategory::Expr,
+       .bracketed_by = LambdaTerseDefinitionStart::Kind,
+       .child_count = 2});
+
+  LambdaTerseDefinitionStartId signature;
+  AnyExprId body;
+  Lex::FnTokenIndex token;
 };
 
 // An expression statement: `F(x);`.
@@ -776,6 +984,25 @@ struct WhileStatement {
   CodeBlockId body;
 };
 
+// The start of a pack expansion: `...`. This marks the beginning of the
+// expanded region.
+using PackExpansionStart =
+    LeafNode<NodeKind::PackExpansionStart, Lex::PeriodPeriodPeriodTokenIndex>;
+
+// A statement pack expansion: `... statement`.
+struct PackExpansionStatement {
+  static constexpr auto Kind = NodeKind::PackExpansionStatement.Define(
+      {.category = NodeCategory::Statement,
+       .bracketed_by = PackExpansionStart::Kind,
+       .child_count = 2});
+
+  PackExpansionStartId start;
+  AnyStatementId body;
+  // This is a virtual token. The `...` token is owned by the
+  // PackExpansionStart node.
+  Lex::PeriodPeriodPeriodTokenIndex token;
+};
+
 using MatchConditionStart =
     LeafNode<NodeKind::MatchConditionStart, Lex::OpenParenTokenIndex>;
 
@@ -816,48 +1043,40 @@ struct MatchCaseGuard {
   Lex::CloseParenTokenIndex token;
 };
 
-using MatchCaseEqualGreater =
-    LeafNode<NodeKind::MatchCaseEqualGreater, Lex::EqualGreaterTokenIndex>;
-
-struct MatchCaseStart {
-  static constexpr auto Kind = NodeKind::MatchCaseStart.Define(
-      {.bracketed_by = MatchCaseIntroducer::Kind});
+struct MatchCase {
+  static constexpr auto Kind =
+      NodeKind::MatchCase.Define({.bracketed_by = MatchCaseIntroducer::Kind});
 
   MatchCaseIntroducerId introducer;
   AnyPatternId pattern;
   std::optional<MatchCaseGuardId> guard;
-  MatchCaseEqualGreaterId equal_greater_token;
-  Lex::OpenCurlyBraceTokenIndex token;
-};
-
-struct MatchCase {
-  static constexpr auto Kind =
-      NodeKind::MatchCase.Define({.bracketed_by = MatchCaseStart::Kind});
-
-  MatchCaseStartId head;
-  llvm::SmallVector<AnyStatementId> statements;
-  Lex::CloseCurlyBraceTokenIndex token;
+  Lex::EqualGreaterTokenIndex token;
 };
 
 using MatchDefaultIntroducer =
     LeafNode<NodeKind::MatchDefaultIntroducer, Lex::DefaultTokenIndex>;
-using MatchDefaultEqualGreater =
-    LeafNode<NodeKind::MatchDefaultEqualGreater, Lex::EqualGreaterTokenIndex>;
 
-struct MatchDefaultStart {
-  static constexpr auto Kind = NodeKind::MatchDefaultStart.Define(
-      {.bracketed_by = MatchDefaultIntroducer::Kind, .child_count = 2});
+struct MatchDefault {
+  static constexpr auto Kind = NodeKind::MatchDefault.Define(
+      {.bracketed_by = MatchDefaultIntroducer::Kind, .child_count = 1});
 
   MatchDefaultIntroducerId introducer;
-  MatchDefaultEqualGreaterId equal_greater_token;
+  Lex::EqualGreaterTokenIndex token;
+};
+
+struct MatchHandlerStart {
+  static constexpr auto Kind =
+      NodeKind::MatchHandlerStart.Define({.child_count = 1});
+
+  NodeIdOneOf<MatchCase, MatchDefault> label;
   Lex::OpenCurlyBraceTokenIndex token;
 };
 
-struct MatchDefault {
+struct MatchHandler {
   static constexpr auto Kind =
-      NodeKind::MatchDefault.Define({.bracketed_by = MatchDefaultStart::Kind});
+      NodeKind::MatchHandler.Define({.bracketed_by = MatchHandlerStart::Kind});
 
-  MatchDefaultStartId introducer;
+  MatchHandlerStartId head;
   llvm::SmallVector<AnyStatementId> statements;
   Lex::CloseCurlyBraceTokenIndex token;
 };
@@ -870,8 +1089,7 @@ struct MatchStatement {
 
   MatchStatementStartId head;
 
-  llvm::SmallVector<MatchCaseId> cases;
-  std::optional<MatchDefaultId> default_case;
+  llvm::SmallVector<MatchHandlerId> handlers;
   Lex::CloseCurlyBraceTokenIndex token;
 };
 
@@ -896,6 +1114,68 @@ struct ArrayExpr {
   AnyExprId type;
   ArrayExprCommaId comma;
   AnyExprId bound;
+  Lex::CloseParenTokenIndex token;
+};
+
+struct RefPrimitiveForm {
+  static constexpr auto Kind = NodeKind::RefPrimitiveForm.Define(
+      {.category = NodeCategory::Expr, .child_count = 1});
+
+  Lex::RefTokenIndex token;
+  AnyExprId type;
+};
+
+struct VarPrimitiveForm {
+  static constexpr auto Kind = NodeKind::VarPrimitiveForm.Define(
+      {.category = NodeCategory::Expr, .child_count = 1});
+
+  Lex::VarTokenIndex token;
+  AnyExprId type;
+};
+
+struct ValPrimitiveForm {
+  static constexpr auto Kind = NodeKind::ValPrimitiveForm.Define(
+      {.category = NodeCategory::Expr, .child_count = 1});
+
+  Lex::ValTokenIndex token;
+  AnyExprId type;
+};
+
+using FormLiteralKeyword =
+    LeafNode<NodeKind::FormLiteralKeyword, Lex::FormTokenIndex>;
+
+using FormLiteralOpenParen =
+    LeafNode<NodeKind::FormLiteralOpenParen, Lex::OpenParenTokenIndex>;
+
+// A `form` literal: `form(ref i32)`
+struct FormLiteral {
+  static constexpr auto Kind = NodeKind::FormLiteral.Define(
+      {.category = NodeCategory::Expr,
+       .bracketed_by = NodeKind::FormLiteralKeyword,
+       .child_count = 3});
+
+  FormLiteralKeywordId keyword;
+  FormLiteralOpenParenId start;
+  AnyPrimitiveFormIdId category;
+  Lex::CloseParenTokenIndex token;
+};
+
+using TypeOfExprKeyword =
+    LeafNode<NodeKind::TypeOfExprKeyword, Lex::TypeOfTokenIndex>;
+
+using TypeOfExprOpenParen =
+    LeafNode<NodeKind::TypeOfExprOpenParen, Lex::OpenParenTokenIndex>;
+
+// A `typeof` expression: `typeof(expr)`.
+struct TypeOfExpr {
+  static constexpr auto Kind =
+      NodeKind::TypeOfExpr.Define({.category = NodeCategory::Expr,
+                                   .bracketed_by = NodeKind::TypeOfExprKeyword,
+                                   .child_count = 3});
+
+  TypeOfExprKeywordId keyword;
+  TypeOfExprOpenParenId start;
+  AnyExprId operand;
   Lex::CloseParenTokenIndex token;
 };
 
@@ -964,15 +1244,13 @@ struct CallExprStart {
   Lex::OpenParenTokenIndex token;
 };
 
-using CallExprComma = LeafNode<NodeKind::CallExprComma, Lex::CommaTokenIndex>;
-
 // A call expression: `F(a, b, c)`.
 struct CallExpr {
   static constexpr auto Kind = NodeKind::CallExpr.Define(
       {.category = NodeCategory::Expr, .bracketed_by = CallExprStart::Kind});
 
   CallExprStartId start;
-  CommaSeparatedList<AnyExprId, CallExprCommaId> arguments;
+  CommaSeparatedList<AnyExprId, TupleLiteralCommaId> arguments;
   Lex::CloseParenTokenIndex token;
 };
 
@@ -1025,6 +1303,16 @@ struct PostfixOperator {
 
   AnyExprId operand;
   TokenKind token;
+};
+
+// An `unsafe` modifier: `a unsafe <operator> b`. This is modeled in the parse
+// tree as a postfix operator applied to `a`.
+struct UnsafeModifier {
+  static constexpr auto Kind = NodeKind::UnsafeModifier.Define(
+      {.category = NodeCategory::Expr, .child_count = 1});
+
+  AnyExprId operand;
+  Lex::UnsafeTokenIndex token;
 };
 
 // Literals, operators, and modifiers
@@ -1155,7 +1443,7 @@ struct DesignatorExpr {
       {.category = NodeCategory::Expr, .child_count = 1});
 
   Lex::PeriodTokenIndex token;
-  NodeIdOneOf<IdentifierNameNotBeforeParams, SelfTypeName> name;
+  NodeIdOneOf<IdentifierNameNotBeforeSignature, SelfTypeName> name;
 };
 
 struct RequirementEqual {
@@ -1200,6 +1488,26 @@ struct WhereExpr {
   WhereOperandId introducer;
   Lex::WhereTokenIndex token;
   CommaSeparatedList<AnyRequirementId, RequirementAndId> requirements;
+};
+
+// Where assignment declaration nodes
+// --------------------------------
+
+using WhereAssignmentIntroducer =
+    LeafNode<NodeKind::WhereAssignmentIntroducer, Lex::WhereTokenIndex>;
+
+using WhereAssignmentOperator =
+    LeafNode<NodeKind::WhereAssignmentOperator, Lex::EqualTokenIndex>;
+
+struct WhereAssignmentDecl {
+  static constexpr auto Kind = NodeKind::WhereAssignmentDecl.Define(
+      {.category = NodeCategory::Decl,
+       .bracketed_by = WhereAssignmentIntroducer::Kind});
+  WhereAssignmentIntroducerId introducer;
+  IdentifierNameNotBeforeSignatureId lhs;
+  WhereAssignmentOperatorId op;
+  AnyExprId rhs;
+  Lex::SemiTokenIndex token;
 };
 
 // Choice nodes
@@ -1259,7 +1567,7 @@ struct StructFieldDesignator {
       NodeKind::StructFieldDesignator.Define({.child_count = 1});
 
   Lex::PeriodTokenIndex token;
-  NodeIdOneOf<IdentifierNameNotBeforeParams, BaseName> name;
+  NodeIdOneOf<IdentifierNameNotBeforeSignature, BaseName> name;
 };
 
 // `.a = 0`
@@ -1301,6 +1609,70 @@ struct StructTypeLiteral {
 
   StructTypeLiteralStartId start;
   CommaSeparatedList<StructTypeLiteralFieldId, StructTypeLiteralCommaId> fields;
+  Lex::CloseCurlyBraceTokenIndex token;
+};
+
+// Struct Patterns
+// ----------------------------------------
+
+using StructPatternStart =
+    LeafNode<NodeKind::StructPatternStart, Lex::OpenCurlyBraceTokenIndex>;
+
+// shorthand let binding in a struct pattern such as `let {a: i32}`.
+struct StructPatternFieldLetBindingPattern {
+  static constexpr auto Kind =
+      NodeKind::StructPatternFieldLetBindingPattern.Define(
+          {.category = NodeCategory::Pattern, .child_count = 3});
+
+  // TODO: is there some way to reuse AnyRuntimeBindingPatternName here?
+  NodeIdOneOf<IdentifierNameNotBeforeSignature, SelfValueName, UnderscoreName,
+              RefBindingName, RuntimeBindingName>
+      name;
+  BindingPatternTypeStartId introducer;
+  Lex::ColonTokenIndex token;
+  AnyExprId type;
+};
+
+// shorthand var binding in a struct pattern such as `var {a: i32}`.
+struct StructPatternFieldVarBindingPattern {
+  static constexpr auto Kind =
+      NodeKind::StructPatternFieldVarBindingPattern.Define(
+          {.category = NodeCategory::Pattern, .child_count = 3});
+
+  // TODO: is there some way to reuse AnyRuntimeBindingPatternName here?
+  NodeIdOneOf<IdentifierNameNotBeforeSignature, SelfValueName, UnderscoreName,
+              RuntimeBindingName>
+      name;
+  BindingPatternTypeStartId introducer;
+  Lex::ColonTokenIndex token;
+  AnyExprId type;
+};
+
+// `.a = pattern`
+struct StructPatternDesignatedField {
+  static constexpr auto Kind = NodeKind::StructPatternDesignatedField.Define(
+      {.bracketed_by = StructFieldDesignator::Kind, .child_count = 2});
+
+  StructFieldDesignatorId name;
+  Lex::EqualTokenIndex token;
+  AnyPatternId pattern;
+};
+
+using StructPatternFieldId =
+    NodeIdOneOf<StructPatternDesignatedField,
+                StructPatternFieldLetBindingPattern, VariablePattern,
+                StructPatternFieldVarBindingPattern, UnusedPattern,
+                PatternListUnderscoreField, DefaultValuePattern>;
+
+struct StructPattern {
+  static constexpr auto Kind = NodeKind::StructPattern.Define(
+      {.category = NodeCategory::Pattern,
+       .bracketed_by = StructPatternStart::Kind});
+
+  StructPatternStartId left_brace;
+
+  CommaSeparatedList<StructPatternFieldId, PatternListCommaId> fields;
+
   Lex::CloseCurlyBraceTokenIndex token;
 };
 
@@ -1378,6 +1750,25 @@ struct BaseDecl {
   Lex::SemiTokenIndex token;
 };
 
+// Friend declaration
+// ------------------
+
+using FriendIntroducer =
+    LeafNode<NodeKind::FriendIntroducer, Lex::FriendTokenIndex>;
+
+struct FriendDecl {
+  static constexpr auto Kind = NodeKind::FriendDecl.Define(
+      {.category = NodeCategory::Decl, .bracketed_by = FriendIntroducer::Kind});
+
+  FriendIntroducerId introducer;
+
+  // TODO: figure out the more general syntax for the name part of a friend
+  // declaration.
+  IdentifierNameExprId name;
+
+  Lex::SemiTokenIndex token;
+};
+
 // Interface declarations and definitions
 // --------------------------------------
 
@@ -1418,6 +1809,79 @@ struct InterfaceDefinition {
   Lex::CloseCurlyBraceTokenIndex token;
 };
 
+// `require`...`impls` statements
+// ------------------------------
+
+// `require`
+using RequireIntroducer =
+    LeafNode<NodeKind::RequireIntroducer, Lex::RequireTokenIndex>;
+
+// `impls` with no type before it
+using RequireDefaultSelfImpls =
+    LeafNode<NodeKind::RequireDefaultSelfImpls, Lex::ImplsTokenIndex,
+             NodeCategory::RequireImpls>;
+
+// `<type> impls`.
+struct RequireTypeImpls {
+  static constexpr auto Kind = NodeKind::RequireTypeImpls.Define(
+      {.category = NodeCategory::RequireImpls, .child_count = 1});
+
+  AnyExprId type_expr;
+  Lex::ImplsTokenIndex token;
+};
+
+// `require T impls I where...`
+struct RequireDecl {
+  static constexpr auto Kind =
+      NodeKind::RequireDecl.Define({.category = NodeCategory::Decl,
+                                    .bracketed_by = RequireIntroducer::Kind});
+
+  RequireIntroducerId introducer;
+  llvm::SmallVector<AnyModifierId> modifiers;
+  AnyRequireImplsId impls;
+  AnyExprId facet_type;
+  Lex::SemiTokenIndex token;
+};
+
+// `observe` declarations
+// --------------------------------
+
+// `observe`
+using ObserveIntroducer =
+    LeafNode<NodeKind::ObserveIntroducer, Lex::ObserveTokenIndex>;
+
+// `==`
+struct ObserveEqualEqual {
+  static constexpr auto Kind = NodeKind::ObserveEqualEqual.Define(
+      {.category = NodeCategory::ObserveOperator, .child_count = 2});
+
+  AnyObserveOperandId lhs;
+  Lex::EqualEqualTokenIndex token;
+  AnyExprId rhs;
+};
+
+// `impls`
+struct ObserveImpls {
+  static constexpr auto Kind = NodeKind::ObserveImpls.Define(
+      {.category = NodeCategory::ObserveOperator, .child_count = 2});
+
+  AnyObserveOperandId lhs;
+  Lex::ImplsTokenIndex token;
+  AnyExprId rhs;
+};
+
+// `observe T == U impls I`
+struct ObserveDecl {
+  static constexpr auto Kind =
+      NodeKind::ObserveDecl.Define({.category = NodeCategory::Decl,
+                                    .bracketed_by = ObserveIntroducer::Kind});
+
+  ObserveIntroducerId introducer;
+  llvm::SmallVector<AnyModifierId> modifiers;
+  AnyObserveOperatorId op;
+  Lex::SemiTokenIndex token;
+};
+
 // `impl`...`as` declarations and definitions
 // ------------------------------------------
 
@@ -1434,12 +1898,12 @@ struct ImplForall {
 };
 
 // `as` with no type before it
-using DefaultSelfImplAs = LeafNode<NodeKind::DefaultSelfImplAs,
+using ImplDefaultSelfAs = LeafNode<NodeKind::ImplDefaultSelfAs,
                                    Lex::AsTokenIndex, NodeCategory::ImplAs>;
 
 // `<type> as`
-struct TypeImplAs {
-  static constexpr auto Kind = NodeKind::TypeImplAs.Define(
+struct ImplTypeAs {
+  static constexpr auto Kind = NodeKind::ImplTypeAs.Define(
       {.category = NodeCategory::ImplAs, .child_count = 1});
 
   AnyExprId type_expr;
@@ -1519,6 +1983,11 @@ struct NamedConstraintDefinition {
   llvm::SmallVector<AnyDeclId> members;
   Lex::CloseCurlyBraceTokenIndex token;
 };
+
+// `$0`
+using PositionalParamExpr =
+    LeafNode<NodeKind::PositionalParamExpr, Lex::DollarIntLiteralTokenIndex,
+             NodeCategory::Expr>;
 
 // ---------------------------------------------------------------------------
 

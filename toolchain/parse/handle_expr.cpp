@@ -2,6 +2,7 @@
 // Exceptions. See /LICENSE for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include "toolchain/diagnostics/format_providers.h"
 #include "toolchain/lex/token_kind.h"
 #include "toolchain/parse/context.h"
 #include "toolchain/parse/handle.h"
@@ -79,6 +80,11 @@ auto HandleExprInPostfix(Context& context) -> void {
       context.PushState(state);
       break;
     }
+    case Lex::TokenKind::Fn: {
+      context.PushState(state);
+      context.PushState(StateKind::LambdaIntroducer);
+      break;
+    }
     case Lex::TokenKind::False: {
       context.AddLeafNode(NodeKind::BoolLiteralFalse, context.Consume());
       context.PushState(state);
@@ -114,6 +120,11 @@ auto HandleExprInPostfix(Context& context) -> void {
       context.PushState(state);
       break;
     }
+    case Lex::TokenKind::Char: {
+      context.AddLeafNode(NodeKind::CharTypeLiteral, context.Consume());
+      context.PushState(state);
+      break;
+    }
     case Lex::TokenKind::IntTypeLiteral: {
       context.AddLeafNode(NodeKind::IntTypeLiteral, context.Consume());
       context.PushState(state);
@@ -129,7 +140,12 @@ auto HandleExprInPostfix(Context& context) -> void {
       context.PushState(state);
       break;
     }
-    case Lex::TokenKind::StringTypeLiteral: {
+    case Lex::TokenKind::DollarIntLiteral: {
+      context.AddLeafNode(NodeKind::PositionalParamExpr, context.Consume());
+      context.PushState(state);
+      break;
+    }
+    case Lex::TokenKind::Str: {
       context.AddLeafNode(NodeKind::StringTypeLiteral, context.Consume());
       context.PushState(state);
       break;
@@ -159,12 +175,23 @@ auto HandleExprInPostfix(Context& context) -> void {
       context.PushState(StateKind::ArrayExpr);
       break;
     }
+    case Lex::TokenKind::Form: {
+      context.PushState(state);
+      context.PushState(StateKind::FormLiteral);
+      break;
+    }
+    case Lex::TokenKind::TypeOf: {
+      context.PushState(state);
+      context.PushState(StateKind::TypeOfExpr);
+      break;
+    }
     case Lex::TokenKind::Package: {
       context.AddLeafNode(NodeKind::PackageExpr, context.Consume());
       if (context.PositionKind() != Lex::TokenKind::Period) {
         CARBON_DIAGNOSTIC(ExpectedPeriodAfterPackage, Error,
                           "expected `.` after `package` expression");
-        context.emitter().Emit(*context.position(), ExpectedPeriodAfterPackage);
+        context.emitter().Emit(context.PointAfterPreviousToken(),
+                               ExpectedPeriodAfterPackage);
         state.has_error = true;
       }
       context.PushState(state);
@@ -172,6 +199,11 @@ auto HandleExprInPostfix(Context& context) -> void {
     }
     case Lex::TokenKind::Core: {
       context.AddLeafNode(NodeKind::CoreNameExpr, context.Consume());
+      context.PushState(state);
+      break;
+    }
+    case Lex::TokenKind::Cpp: {
+      context.AddLeafNode(NodeKind::CppNameExpr, context.Consume());
       context.PushState(state);
       break;
     }
@@ -191,20 +223,29 @@ auto HandleExprInPostfix(Context& context) -> void {
       auto period = context.Consume();
       if (context.ConsumeAndAddLeafNodeIf(
               Lex::TokenKind::Identifier,
-              NodeKind::IdentifierNameNotBeforeParams)) {
+              NodeKind::IdentifierNameNotBeforeSignature)) {
         // OK, `.` identifier.
       } else if (context.ConsumeAndAddLeafNodeIf(
                      Lex::TokenKind::SelfTypeIdentifier,
                      NodeKind::SelfTypeName)) {
         // OK, `.Self`.
       } else {
-        CARBON_DIAGNOSTIC(ExpectedIdentifierOrSelfAfterPeriod, Error,
-                          "expected identifier or `Self` after `.`");
-        context.emitter().Emit(*context.position(),
-                               ExpectedIdentifierOrSelfAfterPeriod);
+        // A keyword after the `.` was most likely meant as the name, and is
+        // what the message is about. Otherwise the name is missing, and goes
+        // after the `.`.
+        bool recover_as_raw = context.PositionKind().is_keyword();
+        CARBON_DIAGNOSTIC(
+            ExpectedIdentifierOrSelfAfterPeriod, Error,
+            "expected identifier or `Self` after `.`"
+            "{0:; prefix reserved word with `r#` to form a valid identifier|}",
+            Diagnostics::BoolAsSelect);
+        context.emitter().Emit(
+            recover_as_raw ? DiagnosticLoc(*context.position())
+                           : context.PointAfterPreviousToken(),
+            ExpectedIdentifierOrSelfAfterPeriod, recover_as_raw);
         // Only consume if it is a number or word.
-        if (context.PositionKind().is_keyword()) {
-          context.AddLeafNode(NodeKind::IdentifierNameNotBeforeParams,
+        if (recover_as_raw) {
+          context.AddLeafNode(NodeKind::IdentifierNameNotBeforeSignature,
                               context.Consume(), /*has_error=*/true);
         } else if (context.PositionIs(Lex::TokenKind::IntLiteral)) {
           context.AddInvalidParse(context.Consume());
@@ -226,7 +267,23 @@ auto HandleExprInPostfix(Context& context) -> void {
       // If not already diagnosed in the lexer, diagnose it here.
       if (token_kind != Lex::TokenKind::Error) {
         CARBON_DIAGNOSTIC(ExpectedExpr, Error, "expected expression");
-        context.emitter().Emit(*context.position(), ExpectedExpr);
+        CARBON_DIAGNOSTIC(ExpectedPattern, Error, "expected pattern");
+        llvm::SmallVector<StateKind, 2> state_kinds(
+            llvm::map_range(llvm::ArrayRef(context.state_stack()).take_back(2),
+                            [&](const Context::State& s) { return s.kind; }));
+        bool in_pattern = state_kinds == llvm::ArrayRef{StateKind::ExprPattern,
+                                                        StateKind::ExprLoop};
+        // The missing expression goes after the token before it, unless it
+        // starts a statement. Then the token before it ends another statement,
+        // and the statement starts at the token found in the expression's
+        // place.
+        bool starts_statement =
+            state_kinds ==
+            llvm::ArrayRef{StateKind::ExprStatementFinish, StateKind::ExprLoop};
+        context.emitter().Emit(starts_statement
+                                   ? DiagnosticLoc(*context.position())
+                                   : context.PointAfterPreviousToken(),
+                               in_pattern ? ExpectedPattern : ExpectedExpr);
       }
 
       // Add a node to keep the parse tree balanced.
@@ -278,12 +335,24 @@ auto HandleExprLoop(Context& context) -> void {
   auto operator_kind = context.PositionKind();
   auto trailing_operator = PrecedenceGroup::ForTrailing(
       operator_kind, context.IsTrailingOperatorInfix());
+
   if (!trailing_operator) {
-    if (state.has_error) {
-      context.ReturnErrorOnState();
+    // TODO: Generalize this to handle a sequence of operator modifiers once we
+    // have more than one.
+    if (context.PositionIs(Lex::TokenKind::Unsafe)) {
+      operator_kind = context.PositionKind(Lookahead::NextToken);
+      trailing_operator = PrecedenceGroup::ForTrailing(
+          operator_kind, context.IsTrailingOperatorInfix());
     }
-    return;
+
+    if (!trailing_operator) {
+      if (state.has_error) {
+        context.ReturnErrorOnState();
+      }
+      return;
+    }
   }
+
   auto [operator_precedence, is_binary] = *trailing_operator;
 
   // TODO: If this operator is ambiguous with either the ambient precedence
@@ -321,6 +390,23 @@ auto HandleExprLoop(Context& context) -> void {
     context.DiagnoseOperatorFixity(is_binary
                                        ? Context::OperatorFixity::Infix
                                        : Context::OperatorFixity::Postfix);
+  }
+
+  // For operator modifiers, wrap the first operand in the modifier.
+  if (context.PositionIs(Lex::TokenKind::Unsafe)) {
+    if (context.PositionIs(Lex::TokenKind::As, Lookahead::NextToken)) {
+      context.AddNode<NodeKind::UnsafeModifier>(context.Consume(),
+                                                state.has_error);
+    } else {
+      CARBON_DIAGNOSTIC(ModifierNotAllowedOnOperator, Error,
+                        "`{0}` not allowed on operator `{1}`", Lex::TokenKind,
+                        Lex::TokenKind);
+      context.emitter().Emit(*context.position(), ModifierNotAllowedOnOperator,
+                             context.PositionKind(),
+                             context.PositionKind(Lookahead::NextToken));
+      context.Consume();
+      state.has_error = true;
+    }
   }
 
   state.token = context.Consume();
@@ -442,7 +528,7 @@ auto HandleExprStatementFinish(Context& context) -> void {
   if (!state.has_error) {
     CARBON_DIAGNOSTIC(ExpectedExprSemi, Error,
                       "expected `;` after expression statement");
-    context.emitter().Emit(*context.position(), ExpectedExprSemi);
+    context.emitter().Emit(context.PointAfterPreviousToken(), ExpectedExprSemi);
   }
 
   context.AddNode(NodeKind::ExprStatement,

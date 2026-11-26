@@ -4,263 +4,52 @@
 
 #include "toolchain/check/facet_type.h"
 
-#include <compare>
-
-#include "llvm/ADT/ArrayRef.h"
-#include "llvm/ADT/STLExtras.h"
-#include "toolchain/check/convert.h"
-#include "toolchain/check/diagnostic_helpers.h"
-#include "toolchain/check/generic.h"
+#include "toolchain/check/context.h"
 #include "toolchain/check/import_ref.h"
 #include "toolchain/check/inst.h"
 #include "toolchain/check/interface.h"
+#include "toolchain/check/period_self.h"
 #include "toolchain/check/subst.h"
 #include "toolchain/check/type.h"
-#include "toolchain/check/type_completion.h"
-#include "toolchain/sem_ir/ids.h"
+#include "toolchain/sem_ir/generic.h"
+#include "toolchain/sem_ir/inst.h"
 #include "toolchain/sem_ir/typed_insts.h"
 
 namespace Carbon::Check {
 
 auto FacetTypeFromInterface(Context& context, SemIR::InterfaceId interface_id,
                             SemIR::SpecificId specific_id) -> SemIR::FacetType {
-  auto info =
-      SemIR::FacetTypeInfo{.extend_constraints = {{interface_id, specific_id}},
-                           .other_requirements = false};
-  info.Canonicalize();
-  SemIR::FacetTypeId facet_type_id = context.facet_types().Add(info);
-  return {.type_id = SemIR::TypeType::TypeId, .facet_type_id = facet_type_id};
+  auto declared_facet_type = SemIR::DeclaredFacetType{};
+  declared_facet_type.extend_constraints.push_back({interface_id, specific_id});
+  declared_facet_type.Canonicalize();
+  SemIR::DeclaredFacetTypeId declared_facet_type_id =
+      context.declared_facet_types().Add(declared_facet_type);
+  return {.type_id = SemIR::TypeType::TypeId,
+          .declared_facet_type_id = declared_facet_type_id};
 }
 
-// Returns whether the `LookupImplWitness` of `witness_id` matches `interface`.
-static auto WitnessQueryMatchesInterface(
-    Context& context, SemIR::InstId witness_id,
-    const SemIR::SpecificInterface& interface) -> bool {
-  auto lookup = context.insts().GetAs<SemIR::LookupImplWitness>(witness_id);
-  return interface ==
-         context.specific_interfaces().Get(lookup.query_specific_interface_id);
+auto FacetTypeFromNamedConstraint(Context& context,
+                                  SemIR::NamedConstraintId named_constraint_id,
+                                  SemIR::SpecificId specific_id)
+    -> SemIR::FacetType {
+  auto declared_facet_type = SemIR::DeclaredFacetType{};
+  declared_facet_type.extend_named_constraints.push_back(
+      {named_constraint_id, specific_id});
+  declared_facet_type.Canonicalize();
+  SemIR::DeclaredFacetTypeId declared_facet_type_id =
+      context.declared_facet_types().Add(declared_facet_type);
+  return {.type_id = SemIR::TypeType::TypeId,
+          .declared_facet_type_id = declared_facet_type_id};
 }
 
-static auto IncompleteFacetTypeDiagnosticBuilder(
-    Context& context, SemIR::LocId loc_id, SemIR::TypeInstId facet_type_inst_id,
-    bool is_definition) -> DiagnosticBuilder {
-  if (is_definition) {
-    CARBON_DIAGNOSTIC(ImplAsIncompleteFacetTypeDefinition, Error,
-                      "definition of impl as incomplete facet type {0}",
-                      InstIdAsType);
-    return context.emitter().Build(loc_id, ImplAsIncompleteFacetTypeDefinition,
-                                   facet_type_inst_id);
-  } else {
-    CARBON_DIAGNOSTIC(
-        ImplAsIncompleteFacetTypeRewrites, Error,
-        "declaration of impl as incomplete facet type {0} with rewrites",
-        InstIdAsType);
-    return context.emitter().Build(loc_id, ImplAsIncompleteFacetTypeRewrites,
-                                   facet_type_inst_id);
-  }
-}
-
-auto GetImplWitnessAccessWithoutSubstitution(Context& context,
+auto GetImplWitnessAccessWithoutSubstitution(const SemIR::File& sem_ir,
                                              SemIR::InstId inst_id)
     -> SemIR::InstId {
-  if (auto inst = context.insts().TryGetAs<SemIR::ImplWitnessAccessSubstituted>(
+  if (auto inst = sem_ir.insts().TryGetAs<SemIR::ImplWitnessAccessSubstituted>(
           inst_id)) {
     return inst->impl_witness_access_id;
   }
   return inst_id;
-}
-
-auto InitialFacetTypeImplWitness(
-    Context& context, SemIR::LocId witness_loc_id,
-    SemIR::TypeInstId facet_type_inst_id, SemIR::TypeInstId self_type_inst_id,
-    const SemIR::SpecificInterface& interface_to_witness,
-    SemIR::SpecificId self_specific_id, bool is_definition) -> SemIR::InstId {
-  auto facet_type_id =
-      context.types().GetTypeIdForTypeInstId(facet_type_inst_id);
-  CARBON_CHECK(facet_type_id != SemIR::ErrorInst::TypeId);
-  auto facet_type = context.types().GetAs<SemIR::FacetType>(facet_type_id);
-  const auto& facet_type_info =
-      context.facet_types().Get(facet_type.facet_type_id);
-
-  if (!is_definition && facet_type_info.rewrite_constraints.empty()) {
-    auto witness_table_inst_id = AddInst<SemIR::ImplWitnessTable>(
-        context, witness_loc_id,
-        {.elements_id = context.inst_blocks().AddPlaceholder(),
-         .impl_id = SemIR::ImplId::None});
-    return AddInst<SemIR::ImplWitness>(
-        context, witness_loc_id,
-        {.type_id = GetSingletonType(context, SemIR::WitnessType::TypeInstId),
-         .witness_table_id = witness_table_inst_id,
-         .specific_id = self_specific_id});
-  }
-
-  if (!RequireCompleteType(
-          context, facet_type_id, SemIR::LocId(facet_type_inst_id), [&] {
-            return IncompleteFacetTypeDiagnosticBuilder(
-                context, witness_loc_id, facet_type_inst_id, is_definition);
-          })) {
-    return SemIR::ErrorInst::InstId;
-  }
-
-  const auto& interface =
-      context.interfaces().Get(interface_to_witness.interface_id);
-  auto assoc_entities =
-      context.inst_blocks().Get(interface.associated_entities_id);
-  // TODO: When this function is used for things other than just impls, may want
-  // to only load the specific associated entities that are mentioned in rewrite
-  // rules.
-  for (auto decl_id : assoc_entities) {
-    LoadImportRef(context, decl_id);
-  }
-
-  SemIR::InstId witness_inst_id = SemIR::InstId::None;
-  llvm::MutableArrayRef<SemIR::InstId> table;
-  {
-    auto elements_id =
-        context.inst_blocks().AddUninitialized(assoc_entities.size());
-    table = context.inst_blocks().GetMutable(elements_id);
-    for (auto& uninit : table) {
-      uninit = SemIR::ImplWitnessTablePlaceholder::TypeInstId;
-    }
-
-    auto witness_table_inst_id = AddInst<SemIR::ImplWitnessTable>(
-        context, witness_loc_id,
-        {.elements_id = elements_id, .impl_id = SemIR::ImplId::None});
-
-    witness_inst_id = AddInst<SemIR::ImplWitness>(
-        context, witness_loc_id,
-        {.type_id = GetSingletonType(context, SemIR::WitnessType::TypeInstId),
-         .witness_table_id = witness_table_inst_id,
-         .specific_id = self_specific_id});
-  }
-
-  for (auto rewrite : facet_type_info.rewrite_constraints) {
-    auto access = context.insts().GetAs<SemIR::ImplWitnessAccess>(
-        GetImplWitnessAccessWithoutSubstitution(context, rewrite.lhs_id));
-    if (!WitnessQueryMatchesInterface(context, access.witness_id,
-                                      interface_to_witness)) {
-      continue;
-    }
-    auto& table_entry = table[access.index.index];
-    if (table_entry == SemIR::ErrorInst::InstId) {
-      // Don't overwrite an error value. This prioritizes not generating
-      // multiple errors for one associated constant over picking a value
-      // for it to use to attempt recovery.
-      continue;
-    }
-    auto rewrite_inst_id = rewrite.rhs_id;
-    if (rewrite_inst_id == SemIR::ErrorInst::InstId) {
-      table_entry = SemIR::ErrorInst::InstId;
-      continue;
-    }
-
-    auto decl_id = context.constant_values().GetConstantInstId(
-        assoc_entities[access.index.index]);
-    CARBON_CHECK(decl_id.has_value(), "Non-constant associated entity");
-    if (decl_id == SemIR::ErrorInst::InstId) {
-      table_entry = SemIR::ErrorInst::InstId;
-      continue;
-    }
-
-    auto assoc_constant_decl =
-        context.insts().TryGetAs<SemIR::AssociatedConstantDecl>(decl_id);
-    if (!assoc_constant_decl) {
-      auto type_id = context.insts().Get(decl_id).type_id();
-      auto type_inst = context.types().GetAsInst(type_id);
-      auto fn_type = type_inst.As<SemIR::FunctionType>();
-      const auto& fn = context.functions().Get(fn_type.function_id);
-      CARBON_DIAGNOSTIC(RewriteForAssociatedFunction, Error,
-                        "rewrite specified for associated function {0}",
-                        SemIR::NameId);
-      context.emitter().Emit(facet_type_inst_id, RewriteForAssociatedFunction,
-                             fn.name_id);
-      table_entry = SemIR::ErrorInst::InstId;
-      continue;
-    }
-
-    // FacetTypes resolution disallows two rewrites to the same associated
-    // constant, so we won't ever have a facet write twice to the same position
-    // in the witness table.
-    CARBON_CHECK(table_entry == SemIR::ImplWitnessTablePlaceholder::TypeInstId);
-
-    // If the associated constant has a symbolic type, convert the rewrite
-    // value to that type now we know the value of `Self`.
-    SemIR::TypeId assoc_const_type_id = assoc_constant_decl->type_id;
-    if (assoc_const_type_id.is_symbolic()) {
-      // Get the type of the associated constant in this interface with this
-      // value for `Self`.
-      assoc_const_type_id = GetTypeForSpecificAssociatedEntity(
-          context, SemIR::LocId(facet_type_inst_id),
-          interface_to_witness.specific_id, decl_id,
-          context.types().GetTypeIdForTypeInstId(self_type_inst_id),
-          witness_inst_id);
-      // Perform the conversion of the value to the type. We skipped this when
-      // forming the facet type because the type of the associated constant
-      // was symbolic.
-      auto converted_inst_id =
-          ConvertToValueOfType(context, SemIR::LocId(facet_type_inst_id),
-                               rewrite_inst_id, assoc_const_type_id);
-      // Canonicalize the converted constant value.
-      converted_inst_id =
-          context.constant_values().GetConstantInstId(converted_inst_id);
-      // The result of conversion can be non-constant even if the original
-      // value was constant.
-      if (converted_inst_id.has_value()) {
-        rewrite_inst_id = converted_inst_id;
-      } else {
-        const auto& assoc_const = context.associated_constants().Get(
-            assoc_constant_decl->assoc_const_id);
-        CARBON_DIAGNOSTIC(
-            AssociatedConstantNotConstantAfterConversion, Error,
-            "associated constant {0} given value {1} that is not constant "
-            "after conversion to {2}",
-            SemIR::NameId, InstIdAsConstant, SemIR::TypeId);
-        context.emitter().Emit(
-            facet_type_inst_id, AssociatedConstantNotConstantAfterConversion,
-            assoc_const.name_id, rewrite_inst_id, assoc_const_type_id);
-        rewrite_inst_id = SemIR::ErrorInst::InstId;
-      }
-    }
-
-    CARBON_CHECK(rewrite_inst_id == context.constant_values().GetConstantInstId(
-                                        rewrite_inst_id),
-                 "Rewritten value for associated constant is not canonical.");
-
-    table_entry = AddInst<SemIR::ImplWitnessAssociatedConstant>(
-        context, witness_loc_id,
-        {.type_id = context.insts().Get(rewrite_inst_id).type_id(),
-         .inst_id = rewrite_inst_id});
-  }
-  return witness_inst_id;
-}
-
-auto RequireCompleteFacetTypeForImplDefinition(
-    Context& context, SemIR::LocId loc_id, SemIR::TypeInstId facet_type_inst_id)
-    -> bool {
-  auto facet_type_id =
-      context.types().GetTypeIdForTypeInstId(facet_type_inst_id);
-  return RequireCompleteType(
-      context, facet_type_id, SemIR::LocId(facet_type_inst_id), [&] {
-        return IncompleteFacetTypeDiagnosticBuilder(context, loc_id,
-                                                    facet_type_inst_id,
-                                                    /*is_definition=*/true);
-      });
-}
-
-auto AllocateFacetTypeImplWitness(Context& context,
-                                  SemIR::InterfaceId interface_id,
-                                  SemIR::InstBlockId witness_id) -> void {
-  const auto& interface = context.interfaces().Get(interface_id);
-  CARBON_CHECK(interface.is_complete());
-  auto assoc_entities =
-      context.inst_blocks().Get(interface.associated_entities_id);
-  for (auto decl_id : assoc_entities) {
-    LoadImportRef(context, decl_id);
-  }
-
-  llvm::SmallVector<SemIR::InstId> empty_table(
-      assoc_entities.size(), SemIR::ImplWitnessTablePlaceholder::TypeInstId);
-  context.inst_blocks().ReplacePlaceholder(witness_id, empty_table);
 }
 
 // A mapping of each associated constant (represented as `ImplWitnessAccess`) to
@@ -363,6 +152,10 @@ class SubstImplWitnessAccessCallbacks : public SubstInstCallbacks {
         rewrite_values_(rewrite_values) {}
 
   auto Subst(SemIR::InstId& rhs_inst_id) -> SubstResult override {
+    if (found_cycle_) {
+      return SubstResult::FullySubstituted;
+    }
+
     auto rhs_access =
         context().insts().TryGetAsWithId<SemIR::ImplWitnessAccess>(rhs_inst_id);
     if (!rhs_access) {
@@ -394,21 +187,23 @@ class SubstImplWitnessAccessCallbacks : public SubstInstCallbacks {
       return SubstResult::SubstOperands;
     }
 
-    // If the access is going through a nested `ImplWitnessAccess`, that
-    // access needs to be resolved to a facet value first. If it can't be
-    // resolved then the outer one can not be either.
-    if (auto lookup = context().insts().TryGetAs<SemIR::LookupImplWitness>(
-            rhs_access->inst.witness_id)) {
-      if (context().insts().Is<SemIR::ImplWitnessAccess>(
-              lookup->query_self_inst_id)) {
-        substs_in_progress_.push_back(rhs_inst_id);
-        return SubstResult::SubstOperandsAndRetry;
-      }
-    }
-
     auto* rewrite_value =
         rewrite_values_->FindRef(context(), rhs_access->inst_id);
     if (!rewrite_value) {
+      // The access is going through a nested `ImplWitnessAccess`, and we could
+      // not find a rewrite to replace the combined access. So we need to try
+      // replace the outer one and then try the combined one again. If the outer
+      // access doesn't get replaced by any rewrite, then the combined access
+      // won't be either.
+      if (auto lookup = context().insts().TryGetAs<SemIR::LookupImplWitness>(
+              rhs_access->inst.witness_id)) {
+        if (context().insts().Is<SemIR::ImplWitnessAccess>(
+                lookup->query_self_inst_id)) {
+          substs_in_progress_.push_back(rhs_inst_id);
+          return SubstResult::SubstOperandsAndRetry;
+        }
+      }
+
       // The RHS refers to an associated constant for which there is no rewrite
       // rule.
       return SubstResult::FullySubstituted;
@@ -427,6 +222,7 @@ class SubstImplWitnessAccessCallbacks : public SubstInstCallbacks {
       // locations here, which may imply heap allocations.
       context().emitter().Emit(loc_id_, FacetTypeConstraintCycle, rhs_inst_id);
       rhs_inst_id = SemIR::ErrorInst::InstId;
+      found_cycle_ = true;
       return SubstResult::FullySubstituted;
     } else if (rewrite_value->state == AccessRewriteValues::FullyRewritten) {
       rhs_inst_id = rewrite_value->inst_id;
@@ -445,9 +241,23 @@ class SubstImplWitnessAccessCallbacks : public SubstInstCallbacks {
     return SubstResult::SubstAgain;
   }
 
-  auto Rebuild(SemIR::InstId /*orig_inst_id*/, SemIR::Inst new_inst)
+  auto Rebuild(SemIR::InstId orig_inst_id, SemIR::Inst new_inst)
       -> SemIR::InstId override {
-    auto inst_id = RebuildNewInst(loc_id_, new_inst);
+    if (found_cycle_) {
+      return SemIR::ErrorInst::InstId;
+    }
+
+    // If we are substituting non-canonical instructions, some of them have no
+    // constant representation at all, and we want to preserve attachment of
+    // symbolic constants. So when we rebuild them, we must create a new
+    // non-canonical instruction.
+    bool is_canon = context().constant_values().GetConstantInstId(
+                        orig_inst_id) == orig_inst_id;
+    auto inst_id =
+        is_canon ? RebuildNewInst(loc_id_, new_inst)
+                 : AddInstInNoBlock(context(),
+                                    SemIR::LocIdAndInst::RuntimeVerified(
+                                        context().sem_ir(), loc_id_, new_inst));
     auto subst_inst_id = substs_in_progress_.pop_back_val();
     if (auto access =
             context().insts().TryGetAsWithId<SemIR::ImplWitnessAccess>(
@@ -461,6 +271,10 @@ class SubstImplWitnessAccessCallbacks : public SubstInstCallbacks {
   }
 
   auto ReuseUnchanged(SemIR::InstId orig_inst_id) -> SemIR::InstId override {
+    if (found_cycle_) {
+      return SemIR::ErrorInst::InstId;
+    }
+
     auto subst_inst_id = substs_in_progress_.pop_back_val();
     if (auto access =
             context().insts().TryGetAsWithId<SemIR::ImplWitnessAccess>(
@@ -499,11 +313,54 @@ class SubstImplWitnessAccessCallbacks : public SubstInstCallbacks {
   // Avoid heap allocations in common cases, if there are chains of instructions
   // in associated constants with a depth at most 16.
   llvm::SmallVector<SemIR::InstId, 16> substs_in_progress_;
+  // If a cycle was found, we stop trying to substitute.
+  bool found_cycle_ = false;
 };
+
+static auto IsPeriodSelfAccess(Context& context, SemIR::InstId inst_id)
+    -> bool {
+  auto access = context.insts().TryGetAs<SemIR::ImplWitnessAccess>(inst_id);
+  if (!access) {
+    return false;
+  }
+
+  if (context.insts().TryGetAs<SemIR::ImplSelfWitness>(access->witness_id)) {
+    // ImplSelfWitness represents a witness for `.Self as I` inside the
+    // declaration of `impl ... as I`.
+    return true;
+  }
+  if (auto lookup = context.insts().TryGetAs<SemIR::LookupImplWitness>(
+          access->witness_id)) {
+    return IsPeriodSelf(context, lookup->query_self_inst_id);
+  }
+
+  return false;
+}
+
+static auto TryGetRewriteAccess(Context& context, SemIR::InstId inst_id)
+    -> std::optional<SemIR::KnownInstId<SemIR::ImplWitnessAccess>> {
+  auto access_without_subst_id =
+      GetImplWitnessAccessWithoutSubstitution(context.sem_ir(), inst_id);
+
+  // When a facet type is first constructed, the LHS of every rewrite is an
+  // access into `.Self`. But because we resolve rewrites on every evaluation,
+  // when we substitute `.Self` we can end up with other values on the LHS of
+  // the rewrite constraint. Just ignore those. The constraint has already been
+  // resolved when the facet type was constructed.
+  //
+  // TODO: We want to try move rewrite resolution into the process of
+  // identifying a facet type instead of in eval. Then we can do resolution
+  // before `.Self` is substituted and we don't need this condition.
+  if (!IsPeriodSelfAccess(context, access_without_subst_id)) {
+    return std::nullopt;
+  }
+  return context.insts().GetAsKnownInstId<SemIR::ImplWitnessAccess>(
+      access_without_subst_id);
+}
 
 auto ResolveFacetTypeRewriteConstraints(
     Context& context, SemIR::LocId loc_id,
-    llvm::SmallVector<SemIR::FacetTypeInfo::RewriteConstraint>& rewrites)
+    llvm::SmallVector<SemIR::DeclaredFacetType::RewriteConstraint>& rewrites)
     -> bool {
   if (rewrites.empty()) {
     return true;
@@ -512,25 +369,21 @@ auto ResolveFacetTypeRewriteConstraints(
   AccessRewriteValues rewrite_values;
 
   for (auto& constraint : rewrites) {
-    auto lhs_access = context.insts().TryGetAsWithId<SemIR::ImplWitnessAccess>(
-        GetImplWitnessAccessWithoutSubstitution(context, constraint.lhs_id));
-    if (!lhs_access) {
+    auto lhs_access = TryGetRewriteAccess(context, constraint.lhs_id);
+    if (!lhs_access.has_value()) {
       continue;
     }
 
-    rewrite_values.InsertNotRewritten(context, lhs_access->inst_id,
-                                      constraint.rhs_id);
+    rewrite_values.InsertNotRewritten(context, *lhs_access, constraint.rhs_id);
   }
 
   for (auto& constraint : rewrites) {
-    auto lhs_access = context.insts().TryGetAsWithId<SemIR::ImplWitnessAccess>(
-        GetImplWitnessAccessWithoutSubstitution(context, constraint.lhs_id));
-    if (!lhs_access) {
+    auto lhs_access = TryGetRewriteAccess(context, constraint.lhs_id);
+    if (!lhs_access.has_value()) {
       continue;
     }
 
-    auto* lhs_rewrite_value =
-        rewrite_values.FindRef(context, lhs_access->inst_id);
+    auto* lhs_rewrite_value = rewrite_values.FindRef(context, *lhs_access);
     // Every LHS was added with InsertNotRewritten above.
     CARBON_CHECK(lhs_rewrite_value);
     rewrite_values.SetBeingRewritten(*lhs_rewrite_value);
@@ -559,20 +412,20 @@ auto ResolveFacetTypeRewriteConstraints(
           // try to name the values in the same order they appear in the facet
           // type.
           auto source_order1 =
-              lhs_rewrite_value->inst_id.index < rhs_subst_inst_id.index
+              lhs_rewrite_value->inst_id.index < constraint.rhs_id.index
                   ? lhs_rewrite_value->inst_id
-                  : rhs_subst_inst_id;
+                  : constraint.rhs_id;
           auto source_order2 =
-              lhs_rewrite_value->inst_id.index >= rhs_subst_inst_id.index
+              lhs_rewrite_value->inst_id.index >= constraint.rhs_id.index
                   ? lhs_rewrite_value->inst_id
-                  : rhs_subst_inst_id;
+                  : constraint.rhs_id;
           // TODO: It would be nice to note the places where the values are
           // assigned but rewrite constraint instructions are from canonical
           // constant values, and have no locations. We'd need to store a
           // location along with them in the rewrite constraints.
           context.emitter().Emit(loc_id, AssociatedConstantWithDifferentValues,
                                  GetImplWitnessAccessWithoutSubstitution(
-                                     context, constraint.lhs_id),
+                                     context.sem_ir(), constraint.lhs_id),
                                  source_order1, source_order2);
         }
         return false;
@@ -592,14 +445,13 @@ auto ResolveFacetTypeRewriteConstraints(
   for (size_t i = 0; i < keep_size;) {
     auto& constraint = rewrites[i];
 
-    auto lhs_access = context.insts().TryGetAsWithId<SemIR::ImplWitnessAccess>(
-        GetImplWitnessAccessWithoutSubstitution(context, constraint.lhs_id));
-    if (!lhs_access) {
+    auto lhs_access = TryGetRewriteAccess(context, constraint.lhs_id);
+    if (!lhs_access.has_value()) {
       ++i;
       continue;
     }
 
-    auto& rewrite_value = *rewrite_values.FindRef(context, lhs_access->inst_id);
+    auto& rewrite_value = *rewrite_values.FindRef(context, *lhs_access);
     auto rhs_id = std::exchange(rewrite_value.inst_id, SemIR::InstId::None);
     if (rhs_id == SemIR::InstId::None) {
       std::swap(rewrites[i], rewrites[keep_size - 1]);
@@ -612,6 +464,79 @@ auto ResolveFacetTypeRewriteConstraints(
   rewrites.erase(rewrites.begin() + keep_size, rewrites.end());
 
   return true;
+}
+
+auto GetConstantFacetValueForTypeAndInterface(
+    Context& context, SemIR::TypeInstId type_inst_id,
+    SemIR::SpecificInterface specific_interface, SemIR::InstId witness_id)
+    -> SemIR::ConstantId {
+  // Get the type of the inner `Self`, which is the facet type of the interface.
+  auto interface_facet_type = EvalOrAddInst(
+      context, SemIR::LocId::None,
+      FacetTypeFromInterface(context, specific_interface.interface_id,
+                             specific_interface.specific_id));
+  auto self_facet_type_in_generic_without_self =
+      context.types().GetTypeIdForTypeConstantId(interface_facet_type);
+
+  auto witnesses_block_id = context.inst_blocks().AddCanonical({witness_id});
+  auto self_value_const_id = EvalOrAddInst<SemIR::FacetValue>(
+      context, SemIR::LocId::None,
+      {.type_id = self_facet_type_in_generic_without_self,
+       .type_inst_id = type_inst_id,
+       .witnesses_block_id = witnesses_block_id});
+  return self_value_const_id;
+}
+
+auto FindWhere(Context& context, SemIR::ConstantId const_id) -> bool {
+  class FindWhereCallbacks : public SubstInstCallbacks {
+   public:
+    FindWhereCallbacks(Context* context, bool* found)
+        : SubstInstCallbacks(context), found_(found) {}
+
+    auto Subst(SemIR::InstId& inst_id) -> SubstResult override {
+      if (*found_ || inst_id == SemIR::TypeType::TypeInstId ||
+          inst_id == SemIR::ErrorInst::InstId) {
+        return FullySubstituted;
+      }
+
+      // Facet types can contain many references to the same value. Only search
+      // a given constant one time to avoid exponential costs.
+      if (!searched_.Insert(inst_id).is_inserted()) {
+        return FullySubstituted;
+      }
+
+      if (auto facet_type =
+              context().insts().TryGetAs<SemIR::FacetType>(inst_id)) {
+        const auto& declared_facet_type = context().declared_facet_types().Get(
+            facet_type->declared_facet_type_id);
+        if (!declared_facet_type.IsExtendedOnly()) {
+          *found_ = true;
+          return FullySubstituted;
+        }
+      }
+
+      return SubstOperandsSkipType;
+    }
+
+    auto Rebuild(SemIR::InstId orig_inst_id, SemIR::Inst /*new_inst*/)
+        -> SemIR::InstId override {
+      CARBON_FATAL("unexpected rebuild of inst {0}",
+                   context().insts().Get(orig_inst_id));
+    }
+
+   private:
+    bool* found_;
+    Set<SemIR::InstId, 16> searched_;
+  };
+
+  if (!const_id.is_constant()) {
+    return false;
+  }
+
+  bool found = false;
+  FindWhereCallbacks callbacks(&context, &found);
+  SubstInst(context, context.constant_values().GetInstId(const_id), callbacks);
+  return found;
 }
 
 }  // namespace Carbon::Check

@@ -233,6 +233,10 @@ auto TypeStructureBuilder::Build(SemIR::TypeIterator type_iter)
         AppendStructuralSymbolic();
         break;
       }
+      case CARBON_KIND(Step::TypeWrapper _): {
+        // Ignored, as it may be concrete or symbolic. We will recurse into it.
+        break;
+      }
       case CARBON_KIND(Step::ConcreteValue value): {
         AppendStructuralConcrete(
             context_->constant_values().Get(value.inst_id));
@@ -255,19 +259,21 @@ auto TypeStructureBuilder::Build(SemIR::TypeIterator type_iter)
         break;
       }
       case CARBON_KIND(Step::StructStartOnly _): {
-        AppendStructuralConcrete(TypeStructure::ConcreteStructType());
+        AppendStructuralConcrete(TypeStructure::ConcreteTypeStart::Struct);
         break;
       }
       case CARBON_KIND(Step::StructStart _): {
-        AppendStructuralConcreteOpenParen(TypeStructure::ConcreteStructType());
+        AppendStructuralConcreteOpenParen(
+            TypeStructure::ConcreteTypeStart::Struct);
         break;
       }
       case CARBON_KIND(Step::TupleStartOnly _): {
-        AppendStructuralConcrete(TypeStructure::ConcreteTupleType());
+        AppendStructuralConcrete(TypeStructure::ConcreteTypeStart::Tuple);
         break;
       }
       case CARBON_KIND(Step::TupleStart _): {
-        AppendStructuralConcreteOpenParen(TypeStructure::ConcreteTupleType());
+        AppendStructuralConcreteOpenParen(
+            TypeStructure::ConcreteTypeStart::Tuple);
         break;
       }
       case CARBON_KIND(Step::InterfaceStartOnly interface_start): {
@@ -278,16 +284,44 @@ auto TypeStructureBuilder::Build(SemIR::TypeIterator type_iter)
         AppendStructuralConcreteOpenParen(interface_start.interface_id);
         break;
       }
+      case CARBON_KIND(Step::NamedConstraintStartOnly named_constraint_start): {
+        AppendStructuralConcrete(named_constraint_start.named_constraint_id);
+        break;
+      }
+      case CARBON_KIND(Step::NamedConstraintStart named_constraint_start): {
+        AppendStructuralConcreteOpenParen(
+            named_constraint_start.named_constraint_id);
+        break;
+      }
       case CARBON_KIND(Step::IntStart int_start): {
         AppendStructuralConcreteOpenParen(int_start.type_id);
         break;
       }
+
+      // Types which only have an `OpenParen` shape.
       case CARBON_KIND(Step::ArrayStart _): {
-        AppendStructuralConcreteOpenParen(TypeStructure::ConcreteArrayType());
+        AppendStructuralConcreteOpenParen(
+            TypeStructure::ConcreteTypeStart::Array);
+        break;
+      }
+      case CARBON_KIND(Step::ConstStart _): {
+        AppendStructuralConcreteOpenParen(
+            TypeStructure::ConcreteTypeStart::Const);
+        break;
+      }
+      case CARBON_KIND(Step::MaybeUnformedStart _): {
+        AppendStructuralConcreteOpenParen(
+            TypeStructure::ConcreteTypeStart::MaybeUnformed);
+        break;
+      }
+      case CARBON_KIND(Step::PartialStart _): {
+        AppendStructuralConcreteOpenParen(
+            TypeStructure::ConcreteTypeStart::Partial);
         break;
       }
       case CARBON_KIND(Step::PointerStart _): {
-        AppendStructuralConcreteOpenParen(TypeStructure::ConcretePointerType());
+        AppendStructuralConcreteOpenParen(
+            TypeStructure::ConcreteTypeStart::Pointer);
         break;
       }
     }

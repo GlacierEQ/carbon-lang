@@ -6,6 +6,7 @@
 
 #include "common/check.h"
 #include "common/vlog.h"
+#include "toolchain/lower/file_context.h"
 
 namespace Carbon::Lower {
 
@@ -58,7 +59,7 @@ auto SpecificCoalescer::CoalesceEquivalentSpecifics(
           continue;
         }
 
-        Set<std::pair<SemIR::SpecificId, SemIR::SpecificId>>
+        Set<std::pair<SemIR::SpecificId, SemIR::SpecificId>, 16>
             visited_equivalent_specifics;
         InsertPair(specifics[i], specifics[j], visited_equivalent_specifics);
         // Function type information matches; check usages inside the function
@@ -69,21 +70,30 @@ auto SpecificCoalescer::CoalesceEquivalentSpecifics(
           // When processing equivalences, we may change the canonical specific
           // multiple times, so we don't delete replaced specifics until the
           // end.
-          visited_equivalent_specifics.ForEach(
-              [&](std::pair<SemIR::SpecificId, SemIR::SpecificId>
-                      equivalent_entry) {
-                CARBON_VLOG("Found equivalent specifics: {0}, {1}",
-                            equivalent_entry.first, equivalent_entry.second);
-                ProcessSpecificEquivalence(equivalent_entry);
-              });
+          for (const auto& equivalent_entry :
+               visited_equivalent_specifics.entries()) {
+            CARBON_VLOG("Found equivalent specifics: {0}, {1}",
+                        equivalent_entry.first, equivalent_entry.second);
+            ProcessSpecificEquivalence(equivalent_entry);
+          }
 
           // Removed the replaced specific from the list of emitted specifics.
           // Only the top level, since the others are somewhere else in the
           // vector, they will be found and removed during processing.
-          specifics_to_delete.push_back(specifics[j]);
-          specifics[j] = specifics[specifics.size() - 1];
-          specifics.pop_back();
-          --j;
+          if (equivalent_specifics_.Get(specifics[j]).has_value() &&
+              equivalent_specifics_.Get(specifics[j]) != specifics[j]) {
+            specifics_to_delete.push_back(specifics[j]);
+            specifics[j] = specifics[specifics.size() - 1];
+            specifics.pop_back();
+            --j;
+          } else {
+            // j was the canonical one, remove specifics[i], exit j loop.
+            specifics_to_delete.push_back(specifics[i]);
+            specifics[i] = specifics[specifics.size() - 1];
+            specifics.pop_back();
+            --i;
+            break;
+          }
         } else {
           // Only mark non-equivalence based on state for starting specifics.
           InsertPair(specifics[i], specifics[j], non_equivalent_specifics_);
@@ -127,8 +137,13 @@ auto SpecificCoalescer::ProcessSpecificEquivalence(
   // chains in `IsKnownEquivalence`.
   equivalent_specifics_.Set(specific_id1, canon_id1);
   equivalent_specifics_.Set(specific_id2, canon_id1);
-  equivalent_specifics_.Set(canon_id1, canon_id1);
   equivalent_specifics_.Set(canon_id2, canon_id1);
+  // Only update the canonical for itself if it has no value, otherwise a
+  // "better" canonical was previously added and the chain will be followed
+  // when deleting specifics, by calling `UpdateEquivalentSpecific`.
+  if (!equivalent_specifics_.Get(canon_id1).has_value()) {
+    equivalent_specifics_.Set(canon_id1, canon_id1);
+  }
 }
 
 auto SpecificCoalescer::UpdateEquivalentSpecific(SemIR::SpecificId specific_id)
@@ -157,11 +172,11 @@ auto SpecificCoalescer::UpdateAndDeleteLLVMFunction(
     LoweredLlvmFunctionStore& lowered_llvm_functions,
     SemIR::SpecificId specific_id) -> void {
   UpdateEquivalentSpecific(specific_id);
-  auto* old_function = lowered_llvm_functions.Get(specific_id);
-  auto* new_function =
+  auto& old_function = lowered_llvm_functions.Get(specific_id);
+  auto& new_function =
       lowered_llvm_functions.Get(equivalent_specifics_.Get(specific_id));
-  old_function->replaceAllUsesWith(new_function);
-  old_function->eraseFromParent();
+  old_function->llvm_function->replaceAllUsesWith(new_function->llvm_function);
+  old_function->llvm_function->eraseFromParent();
   lowered_llvm_functions.Set(specific_id, new_function);
 }
 
@@ -189,7 +204,7 @@ auto SpecificCoalescer::AreFunctionTypesEquivalent(
 
 auto SpecificCoalescer::AreFunctionBodiesEquivalent(
     SemIR::SpecificId specific_id1, SemIR::SpecificId specific_id2,
-    Set<std::pair<SemIR::SpecificId, SemIR::SpecificId>>&
+    SetBase<std::pair<SemIR::SpecificId, SemIR::SpecificId>>&
         visited_equivalent_specifics) -> bool {
   llvm::SmallVector<std::pair<SemIR::SpecificId, SemIR::SpecificId>> worklist;
   worklist.push_back({specific_id1, specific_id2});
@@ -213,7 +228,7 @@ auto SpecificCoalescer::AreFunctionBodiesEquivalent(
                  "Number of specific calls expected to be the same.");
 
     for (auto [state1_call, state2_call] :
-         llvm::zip(state1.calls, state2.calls)) {
+         llvm::zip_equal(state1.calls, state2.calls)) {
       if (state1_call != state2_call) {
         if (ContainsPair(state1_call, state2_call, non_equivalent_specifics_)) {
           return false;
@@ -235,7 +250,7 @@ auto SpecificCoalescer::AreFunctionBodiesEquivalent(
 
 auto SpecificCoalescer::InsertPair(
     SemIR::SpecificId specific_id1, SemIR::SpecificId specific_id2,
-    Set<std::pair<SemIR::SpecificId, SemIR::SpecificId>>& set_of_pairs)
+    SetBase<std::pair<SemIR::SpecificId, SemIR::SpecificId>>& set_of_pairs)
     -> bool {
   if (specific_id1.index > specific_id2.index) {
     std::swap(specific_id1.index, specific_id2.index);
@@ -247,7 +262,7 @@ auto SpecificCoalescer::InsertPair(
 
 auto SpecificCoalescer::ContainsPair(
     SemIR::SpecificId specific_id1, SemIR::SpecificId specific_id2,
-    const Set<std::pair<SemIR::SpecificId, SemIR::SpecificId>>& set_of_pairs)
+    SetView<std::pair<SemIR::SpecificId, SemIR::SpecificId>> set_of_pairs)
     -> bool {
   if (specific_id1.index > specific_id2.index) {
     std::swap(specific_id1.index, specific_id2.index);

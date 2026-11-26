@@ -28,6 +28,7 @@ class FileTestBase {
  public:
   // Provided for child class convenience.
   using LineNumberReplacement = FileTestAutoupdater::LineNumberReplacement;
+  using CheckLineArray = FileTestAutoupdater::CheckLineArray;
 
   // The result of Run(), used to detect errors. Failing test files should be
   // named with a `fail_` prefix to indicate an expectation of failure.
@@ -77,15 +78,22 @@ class FileTestBase {
   // Returns default arguments. Only called when a file doesn't set ARGS.
   virtual auto GetDefaultArgs() const -> llvm::SmallVector<std::string> = 0;
 
-  // Returns a map of string replacements to implement `%{key}` -> `value` in
-  // arguments.
-  virtual auto GetArgReplacements() const -> llvm::StringMap<std::string> {
-    return {};
+  // Adds arguments to the `args` vector for the given filename.
+  virtual auto AddArgsForFilename(llvm::SmallVectorImpl<std::string>& args,
+                                  llvm::StringRef filename) const -> void {
+    args.emplace_back(filename);
+  }
+
+  // Returns a replacement for the given key. Keys are passed without the
+  // surrounding %{}.
+  virtual auto GetArgReplacement(llvm::StringRef /*key*/) const
+      -> std::optional<std::string> {
+    return std::nullopt;
   }
 
   // Returns a regex to match the default file when a line may not be present.
-  // May return nullptr if unused. If GetLineNumberReplacements returns an entry
-  // with has_file=false, this is required.
+  // May return `std::nullopt` if unused. If `GetLineNumberReplacements` returns
+  // an entry with `has_file=false`, this is required.
   virtual auto GetDefaultFileRE(llvm::ArrayRef<llvm::StringRef> /*filenames*/)
       const -> std::optional<RE2> {
     return std::nullopt;
@@ -100,6 +108,11 @@ class FileTestBase {
   // Optionally allows children to provide extra replacements for autoupdate.
   virtual auto DoExtraCheckReplacements(std::string& /*check_line*/) const
       -> void {}
+
+  // Optionally allows children to perform tweaks on check lines before
+  // they are merged into the output file.
+  virtual auto FinalizeCheckLines(CheckLineArray& /*check_lines*/,
+                                  bool /*is_stderr*/) const -> void {}
 
   // Whether to allow running the test in parallel, particularly for autoupdate.
   // This can be overridden to force some tests to be run serially. At any given

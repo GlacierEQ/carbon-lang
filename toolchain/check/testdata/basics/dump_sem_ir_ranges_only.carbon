@@ -27,9 +27,16 @@ library "[[@TEST_NAME]]";
 
 fn F();
 
-// CHECK:STDOUT: --- with-range.carbon
+// --- explicit_dump_file.carbon
+
+library "[[@TEST_NAME]]";
+
+//@include-in-dumps
+
+// CHECK:STDOUT: --- with-range.carbon = $with-range
 // CHECK:STDOUT:
 // CHECK:STDOUT: constants {
+// CHECK:STDOUT:   type: type = facet_type <type> [concrete]
 // CHECK:STDOUT:   %F.type: type = fn_type @F [concrete]
 // CHECK:STDOUT:   %F: %F.type = struct_value () [concrete]
 // CHECK:STDOUT: }
@@ -39,4 +46,10 @@ fn F();
 // CHECK:STDOUT: }
 // CHECK:STDOUT:
 // CHECK:STDOUT: fn @F();
+// CHECK:STDOUT:
+// CHECK:STDOUT: --- explicit_dump_file.carbon = $explicit_dump_file
+// CHECK:STDOUT:
+// CHECK:STDOUT: file {
+// CHECK:STDOUT:   package: <namespace> = namespace [concrete] {}
+// CHECK:STDOUT: }
 // CHECK:STDOUT:

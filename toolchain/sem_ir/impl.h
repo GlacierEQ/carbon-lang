@@ -5,31 +5,72 @@
 #ifndef CARBON_TOOLCHAIN_SEM_IR_IMPL_H_
 #define CARBON_TOOLCHAIN_SEM_IR_IMPL_H_
 
+#include <utility>
+
 #include "common/map.h"
 #include "toolchain/base/value_store.h"
+#include "toolchain/sem_ir/declared_facet_type.h"
 #include "toolchain/sem_ir/entity_with_params_base.h"
-#include "toolchain/sem_ir/facet_type_info.h"
 #include "toolchain/sem_ir/ids.h"
 
 namespace Carbon::SemIR {
 
 struct ImplFields {
-  // This following members always have values and do not change.
+  // The following members are set at the start of the impl declaration.
+
+  // The name scope containing the impl (as opposed to the scope _of_ the impl).
+  // Note that this is None for an imported impl.
+  InstId parent_scope_inst_id;
+
+  // Whether the impl declaration is marked `final`. This is false for impls in
+  // a `final match_first`. The `match_first_is_final` flag is used instead for
+  // that case.
+  bool is_final;
+
+  // The following members are set at the start of the impl declaration, and may
+  // be modified at the start of redeclarations.
+
+  // The `MatchFirstDecl` of the `match_first` block that the impl is associated
+  // with.
+  InstId match_first_id = SemIR::InstId::None;
+  // The location of the `ImplDecl` that was associated with the
+  // `match_first_id`. Used for diagnostics, and not imported.
+  LocId decl_loc_in_match_first = SemIR::LocId::None;
+  // The position of the impl in its associated `match_first` block.
+  int match_first_position = 0;
+  // Whether the `match_first` block was modified as `final`.
+  bool match_first_is_final = false;
+
+  // The following members always have values and do not change.
 
   // The type for which the impl is implementing a constraint.
   TypeInstId self_id;
-  // The constraint that the impl implements.
+  // The constraint that the impl implements, which only contains extended
+  // interfaces or named constraints. Other constraints such as rewrites are not
+  // preserved in this instruction, as they contain `.Self` and thus only make
+  // sense internally.
   TypeInstId constraint_id;
 
-  // The single interface to implement from `constraint_id`.
-  // The members are `None` if `constraint_id` isn't complete or doesn't
-  // correspond to a single interface.
+  // The single interface to implement from `constraint_id`. This comes from the
+  // IdentifiedFacetType of the constraint, so any `.Self` are replaced by the
+  // impl's self type.
+  //
+  // May be `None` if the impl's constraint is not valid.
   SpecificInterface interface;
+  // An `ImplSelfWitness` instruction, which contains the SpecificInterface
+  // inside it. If the impl is generic, the constant value of the instruction
+  // has the impl's specific applied to it, so that GetConstantValueInSpecific
+  // can be used to get the `interface` being implemented after deducing the
+  // impl's generic arguments.
+  InstId interface_inst_id;
 
   // The witness for the impl. This can be `BuiltinErrorInst` or an import
   // reference. Note that the entries in the witness are updated at the end of
   // the impl definition.
   InstId witness_id = InstId::None;
+  // A block for instructions that make up the impl's witness so that they can
+  // be formatted as part of the impl.
+  InstBlockId witness_block_id = InstBlockId::None;
 
   // The following members are set at the `{` of the impl definition.
 
@@ -38,9 +79,6 @@ struct ImplFields {
   // The first block of the impl body.
   // TODO: Handle control flow in the impl body, such as if-expressions.
   InstBlockId body_block_id = InstBlockId::None;
-
-  // Whether the impl declaration is marked `final`.
-  bool is_final;
 
   // The following members are set at the `}` of the impl definition.
   bool defined = false;
@@ -164,7 +202,7 @@ class ImplStore {
     ImplId single_id_storage_;
   };
 
-  explicit ImplStore(File& sem_ir) : sem_ir_(sem_ir) {}
+  explicit ImplStore(File& sem_ir);
 
   // Returns a reference to the lookup bucket containing the list of impls with
   // this self type and constraint, or adds a new bucket if this is the first
@@ -185,6 +223,10 @@ class ImplStore {
     return values_.OutputYaml();
   }
 
+  auto GetRawIndex(ImplId id) const -> int32_t {
+    return values_.GetRawIndex(id);
+  }
+
   // Collects memory usage of members.
   auto CollectMemUsage(MemUsage& mem_usage, llvm::StringRef label) const
       -> void {
@@ -193,7 +235,7 @@ class ImplStore {
   }
 
   auto values() const [[clang::lifetimebound]]
-  -> ValueStore<ImplId, Impl>::Range {
+  -> ValueStore<ImplId, Impl, Tag<CheckIRId>>::Range {
     return values_.values();
   }
   auto size() const -> size_t { return values_.size(); }
@@ -203,16 +245,20 @@ class ImplStore {
 
  private:
   File& sem_ir_;
-  ValueStore<ImplId, Impl> values_;
-  Map<std::tuple<InstId, InterfaceId, SpecificId>, ImplOrLookupBucketId>
-      lookup_;
+  ValueStore<ImplId, Impl, Tag<CheckIRId>> values_;
+  Map<std::pair<ConstantId, SpecificInterface>, ImplOrLookupBucketId> lookup_;
   // Buckets with at least 2 entries, which will be rare; see LookupBucketRef.
   llvm::SmallVector<llvm::SmallVector<ImplId, 2>> lookup_buckets_;
 };
 
-constexpr inline ImplStore::ImplOrLookupBucketId
+inline constexpr ImplStore::ImplOrLookupBucketId
     ImplStore::ImplOrLookupBucketId::None(NoneIndex);
 
 }  // namespace Carbon::SemIR
+
+namespace Carbon {
+extern template class ValueStore<SemIR::ImplId, SemIR::Impl,
+                                 Tag<SemIR::CheckIRId>>;
+}  // namespace Carbon
 
 #endif  // CARBON_TOOLCHAIN_SEM_IR_IMPL_H_

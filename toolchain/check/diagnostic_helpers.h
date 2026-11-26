@@ -7,6 +7,7 @@
 
 #include <concepts>
 
+#include "clang/AST/TypeBase.h"
 #include "llvm/ADT/APSInt.h"
 #include "toolchain/parse/node_ids.h"
 #include "toolchain/sem_ir/ids.h"
@@ -23,25 +24,34 @@ class LocIdForDiagnostics {
   // This means the displayed location will include only the location's specific
   // parse node, instead of also including its descendants.
   static auto TokenOnly(Parse::NodeId node_id) -> LocIdForDiagnostics {
-    return LocIdForDiagnostics(SemIR::LocId(node_id), true);
+    return LocIdForDiagnostics(SemIR::LocId(node_id), Parse::LocExtent::Token);
   }
 
-  template <class LocT>
+  // Constructs a location for the name that `loc_id` declares, for a label
+  // that only locates a declaration. If `loc_id` declares no name, the
+  // location covers all of it.
+  template <typename LocT>
     requires std::constructible_from<SemIR::LocId, LocT>
-  // NOLINTNEXTLINE(google-explicit-constructor)
-  LocIdForDiagnostics(LocT loc_id)
-      : LocIdForDiagnostics(SemIR::LocId(loc_id), false) {}
+  static auto DeclaredName(LocT loc_id) -> LocIdForDiagnostics {
+    return LocIdForDiagnostics(SemIR::LocId(loc_id),
+                               Parse::LocExtent::DeclaredName);
+  }
+
+  template <typename LocT>
+    requires std::constructible_from<SemIR::LocId, LocT>
+  explicit(false) LocIdForDiagnostics(LocT loc_id)
+      : LocIdForDiagnostics(SemIR::LocId(loc_id), Parse::LocExtent::Subtree) {}
 
   auto loc_id() const -> SemIR::LocId { return loc_id_; }
 
-  auto is_token_only() const -> bool { return is_token_only_; }
+  auto extent() const -> Parse::LocExtent { return extent_; }
 
  private:
-  explicit LocIdForDiagnostics(SemIR::LocId loc_id, bool is_token_only)
-      : loc_id_(loc_id), is_token_only_(is_token_only) {}
+  explicit LocIdForDiagnostics(SemIR::LocId loc_id, Parse::LocExtent extent)
+      : loc_id_(loc_id), extent_(extent) {}
 
   SemIR::LocId loc_id_;
-  bool is_token_only_;
+  Parse::LocExtent extent_;
 };
 
 // We define the emitter separately for dependencies, so only provide a base
@@ -50,18 +60,28 @@ using DiagnosticEmitterBase = Diagnostics::Emitter<LocIdForDiagnostics>;
 
 using DiagnosticBuilder = DiagnosticEmitterBase::Builder;
 
-// A function that forms a diagnostic for some kind of problem. The
-// DiagnosticBuilder is returned rather than emitted so that the caller
-// can add contextual notes as appropriate.
-using MakeDiagnosticBuilderFn = llvm::function_ref<auto()->DiagnosticBuilder>;
+// A function that builds a diagnostic with the caller's message, for a callee
+// that detects a problem during an operation the caller performs, so that the
+// message can describe that operation. The callee calls it, attaches labels
+// for what it found, and emits the result. What a null one means depends on
+// the callee.
+using Diagnoser = llvm::function_ref<auto()->DiagnosticBuilder>;
+
+// A function that attaches labels to a diagnostic that other code builds, for a
+// caller that can locate parts of the code being checked but does not build the
+// diagnostic itself.
+using DiagnosticLabelFn = llvm::function_ref<auto(DiagnosticBuilder&)->void>;
+
+// Attaches labels to every diagnostic emitted while it is in scope.
+using DiagnosticContextScope =
+    Diagnostics::ContextScope<LocIdForDiagnostics, DiagnosticLabelFn>;
 
 // An expression with a constant value, for rendering in a diagnostic. The
 // diagnostic rendering will include enclosing "`"s.
 struct InstIdAsConstant {
   using DiagnosticType = Diagnostics::TypeInfo<std::string>;
 
-  // NOLINTNEXTLINE(google-explicit-constructor)
-  InstIdAsConstant(SemIR::InstId inst_id) : inst_id(inst_id) {}
+  explicit(false) InstIdAsConstant(SemIR::InstId inst_id) : inst_id(inst_id) {}
 
   SemIR::InstId inst_id;
 };
@@ -80,8 +100,7 @@ struct InstIdAsConstant {
 struct TypeOfInstId {
   using DiagnosticType = Diagnostics::TypeInfo<std::string>;
 
-  // NOLINTNEXTLINE(google-explicit-constructor)
-  TypeOfInstId(SemIR::InstId inst_id) : inst_id(inst_id) {}
+  explicit(false) TypeOfInstId(SemIR::InstId inst_id) : inst_id(inst_id) {}
 
   SemIR::InstId inst_id;
 };
@@ -112,8 +131,7 @@ using InstIdAsType = InstIdAsConstant;
 struct InstIdAsRawType {
   using DiagnosticType = Diagnostics::TypeInfo<std::string>;
 
-  // NOLINTNEXTLINE(google-explicit-constructor)
-  InstIdAsRawType(SemIR::InstId inst_id) : inst_id(inst_id) {}
+  explicit(false) InstIdAsRawType(SemIR::InstId inst_id) : inst_id(inst_id) {}
 
   SemIR::InstId inst_id;
 };
@@ -127,8 +145,7 @@ struct InstIdAsRawType {
 struct TypeIdAsRawType {
   using DiagnosticType = Diagnostics::TypeInfo<std::string>;
 
-  // NOLINTNEXTLINE(google-explicit-constructor)
-  TypeIdAsRawType(SemIR::TypeId type_id) : type_id(type_id) {}
+  explicit(false) TypeIdAsRawType(SemIR::TypeId type_id) : type_id(type_id) {}
 
   SemIR::TypeId type_id;
 };
@@ -145,11 +162,21 @@ struct TypedInt {
 struct SpecificInterfaceIdAsRawType {
   using DiagnosticType = Diagnostics::TypeInfo<std::string>;
 
-  // NOLINTNEXTLINE(google-explicit-constructor)
-  SpecificInterfaceIdAsRawType(SemIR::SpecificInterfaceId specific_interface_id)
+  explicit(false) SpecificInterfaceIdAsRawType(
+      SemIR::SpecificInterfaceId specific_interface_id)
       : specific_interface_id(specific_interface_id) {}
 
   SemIR::SpecificInterfaceId specific_interface_id;
+};
+
+// A C++ type, for rendering in a diagnostic.
+struct CppType {
+  using DiagnosticType = Diagnostics::TypeInfo<std::string>;
+
+  explicit(false) CppType(clang::QualType type) : type(type) {}
+  explicit(false) CppType(const clang::Type* type) : type(type, 0) {}
+
+  clang::QualType type;
 };
 
 }  // namespace Carbon::Check

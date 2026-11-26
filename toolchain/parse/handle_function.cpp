@@ -24,14 +24,36 @@ auto HandleFunctionAfterParams(Context& context) -> void {
   if (context.PositionIs(Lex::TokenKind::MinusGreater)) {
     context.PushState(StateKind::FunctionReturnTypeFinish);
     context.ConsumeAndDiscard();
+    context.PushState(StateKind::ReturnTypeOrFormExpr);
+  } else if (context.PositionIs(Lex::TokenKind::MinusGreaterQuestion)) {
+    context.PushState(StateKind::FunctionReturnFormFinish);
+    context.ConsumeAndDiscard();
     context.PushStateForExpr(PrecedenceGroup::ForType());
   }
+}
+
+auto HandleReturnTypeOrFormExpr(Context& context) -> void {
+  context.PopAndDiscardState();
+
+  // `-> val T`, `-> ref T`, and `-> var T` specify a primitive return form.
+  if (context.PositionIs(Lex::TokenKind::Val) ||
+      context.PositionIs(Lex::TokenKind::Ref) ||
+      context.PositionIs(Lex::TokenKind::Var)) {
+    context.PushState(StateKind::PrimitiveFormFinish, context.Consume());
+  }
+  context.PushStateForExpr(PrecedenceGroup::ForType());
 }
 
 auto HandleFunctionReturnTypeFinish(Context& context) -> void {
   auto state = context.PopState();
 
   context.AddNode(NodeKind::ReturnType, state.token, state.has_error);
+}
+
+auto HandleFunctionReturnFormFinish(Context& context) -> void {
+  auto state = context.PopState();
+
+  context.AddNode(NodeKind::ReturnForm, state.token, state.has_error);
 }
 
 auto HandleFunctionSignatureFinish(Context& context) -> void {
@@ -51,6 +73,15 @@ auto HandleFunctionSignatureFinish(Context& context) -> void {
       context.PushState(StateKind::StatementScopeLoop);
       break;
     }
+    case Lex::TokenKind::EqualGreater: {
+      context.AddFunctionTerseDefinitionStart(context.Consume(),
+                                              state.has_error);
+      // Any error is recorded on the FunctionTerseDefinitionStart.
+      state.has_error = false;
+      context.PushState(state, StateKind::FunctionTerseBodyFinish);
+      context.PushStateForExpr(PrecedenceGroup::ForTopLevelExpr());
+      break;
+    }
     case Lex::TokenKind::Equal: {
       context.AddNode(NodeKind::BuiltinFunctionDefinitionStart,
                       context.Consume(), state.has_error);
@@ -58,7 +89,8 @@ auto HandleFunctionSignatureFinish(Context& context) -> void {
                                            NodeKind::BuiltinName)) {
         CARBON_DIAGNOSTIC(ExpectedBuiltinName, Error,
                           "expected builtin function name after `=`");
-        context.emitter().Emit(*context.position(), ExpectedBuiltinName);
+        context.emitter().Emit(context.PointAfterPreviousToken(),
+                               ExpectedBuiltinName);
         state.has_error = true;
       }
       auto semi = context.ConsumeIf(Lex::TokenKind::Semi);
@@ -93,6 +125,18 @@ auto HandleFunctionSignatureFinish(Context& context) -> void {
 auto HandleFunctionDefinitionFinish(Context& context) -> void {
   auto state = context.PopState();
   context.AddFunctionDefinition(context.Consume(), state.has_error);
+}
+
+auto HandleFunctionTerseBodyFinish(Context& context) -> void {
+  auto state = context.PopState();
+
+  auto semi = context.ConsumeIf(Lex::TokenKind::Semi);
+  if (!semi && !state.has_error) {
+    context.DiagnoseExpectedDeclSemi(Lex::TokenKind::Fn);
+    state.has_error = true;
+  }
+  context.AddFunctionTerseDefinition(semi ? *semi : *(context.position() - 1),
+                                     state.has_error);
 }
 
 }  // namespace Carbon::Parse

@@ -23,6 +23,10 @@
 
 namespace Carbon::Check {
 
+CARBON_DEFINE_ENUM_MASK_NAMES(DependentInstKind) {
+  CARBON_DEPENDENT_INST_KIND(CARBON_ENUM_MASK_NAME_STRING)
+};
+
 static auto MakeSelfSpecificId(Context& context, SemIR::GenericId generic_id)
     -> SemIR::SpecificId;
 
@@ -87,6 +91,11 @@ class RebuildGenericConstantInEvalBlockCallbacks : public SubstInstCallbacks {
   // Check for instructions for which we already have a mapping into the eval
   // block, and substitute them with the instructions in the eval block.
   auto Subst(SemIR::InstId& inst_id) -> SubstResult override {
+    if (inst_id == SemIR::ErrorInst::InstId) {
+      // Force `ErrorInst` to be forwarded to `ReuseUnchanged`, so that it gets
+      // added to the eval block despite not being symbolic.
+      return SubstResult::SubstOperandsSkipType;
+    }
     auto const_id = context().constant_values().Get(inst_id);
     if (!const_id.has_value()) {
       // An unloaded import ref should never contain anything we need to
@@ -130,10 +139,9 @@ class RebuildGenericConstantInEvalBlockCallbacks : public SubstInstCallbacks {
       // TODO: Add a function on `Context` to add the instruction without
       // inserting it into the dependent instructions list or computing a
       // constant value for it.
-      // TODO: Is the location we pick here always appropriate for the new
-      // instruction?
       auto inst_id = context().sem_ir().insts().AddInNoBlock(
-          SemIR::LocIdAndInst::UncheckedLoc(loc_id_, new_inst));
+          SemIR::LocIdAndInst::RuntimeVerified(context().sem_ir(), loc_id_,
+                                               new_inst));
       auto const_id = AddGenericConstantInstToEvalBlock(
           context(), const_inst_id, inst_id, dependence);
       context().constant_values().Set(inst_id, const_id);
@@ -144,14 +152,36 @@ class RebuildGenericConstantInEvalBlockCallbacks : public SubstInstCallbacks {
 
   auto ReuseUnchanged(SemIR::InstId orig_inst_id) -> SemIR::InstId override {
     auto inst = context().insts().Get(orig_inst_id);
+
+    // Reuse `ErrorInst::InstId` in the eval block rather than rebuilding it.
+    // TODO: can we do this for all instructions?
+    if (orig_inst_id == SemIR::ErrorInst::InstId) {
+      auto result = constants_in_generic_.Insert(orig_inst_id, [&] {
+        AddGenericConstantInstToEvalBlock(context(), orig_inst_id, orig_inst_id,
+                                          SemIR::ConstantDependence::None);
+        return orig_inst_id;
+      });
+      return result.value();
+    }
+
+    auto const_id = context().constant_values().Get(orig_inst_id);
+    const auto& symbolic =
+        context().constant_values().GetSymbolicConstant(const_id);
+    // Template actions are inserted into the eval block directly, instead of
+    // adding a new instruction, in `AddTemplateActionToEvalBlock`. This means
+    // any instruction that is symbolic because it contains a template action as
+    // an operand would Rebuild that operand with the same instruction. Then the
+    // dependent instruction would be reused unchanged.
+    bool is_template =
+        symbolic.dependence == SemIR::ConstantDependence::Template;
+
     CARBON_CHECK(
-        inst.Is<SemIR::BindSymbolicName>() ||
-            inst.Is<SemIR::SymbolicBindingPattern>(),
+        is_template || (inst.IsOneOf<SemIR::SymbolicBinding,
+                                     SemIR::SymbolicBindingPattern>()),
         "Instruction {0} has symbolic constant value but no symbolic operands",
         inst);
 
     // Rebuild the instruction anyway so that it's included in the eval block.
-    // TODO: Can we just reuse the instruction in this case?
     return Rebuild(orig_inst_id, inst);
   }
 
@@ -206,20 +236,21 @@ static auto AddGenericTypeToEvalBlock(Context& context, SemIR::LocId loc_id,
   // block.
   auto rebuild_generic_constant_callbacks =
       RebuildGenericConstantInEvalBlockCallbacks(&context, loc_id);
-  auto type_inst_id = SubstInst(context, context.types().GetInstId(type_id),
+  auto type_inst_id = SubstInst(context, context.types().GetTypeInstId(type_id),
                                 rebuild_generic_constant_callbacks);
   return context.types().GetTypeIdForTypeConstantId(
       context.constant_values().GetAttached(type_inst_id));
 }
 
 // Adds instructions to compute the substituted value of `inst_id` in each
-// specific into the eval block for the current generic region. Returns a
-// symbolic constant instruction ID that refers to the substituted constant
-// value in each specific.
-static auto AddGenericConstantToEvalBlock(Context& context,
-                                          SemIR::InstId inst_id)
-    -> SemIR::ConstantId {
-  CARBON_CHECK(context.constant_values().Get(inst_id).is_symbolic(),
+// specific into the eval block for the current generic region. Returns the
+// instruction within the eval block that computes the substituted constant.
+// `inst_id` must be a symbolic constant, or `ErrorInst::InstId`.
+static auto AddGenericConstantInstToEvalBlock(Context& context,
+                                              SemIR::InstId inst_id)
+    -> SemIR::InstId {
+  CARBON_CHECK(context.constant_values().Get(inst_id).is_symbolic() ||
+                   inst_id == SemIR::ErrorInst::InstId,
                "Adding generic constant {0} with non-symbolic value {1}",
                context.insts().Get(inst_id),
                context.constant_values().Get(inst_id));
@@ -230,10 +261,45 @@ static auto AddGenericConstantToEvalBlock(Context& context,
   auto callbacks = RebuildGenericConstantInEvalBlockCallbacks(
       &context, SemIR::LocId(inst_id));
   auto new_inst_id = SubstInst(context, const_inst_id, callbacks);
-  CARBON_CHECK(new_inst_id != const_inst_id,
-               "No substitutions performed for generic constant {0}",
-               context.insts().Get(inst_id));
+  CARBON_CHECK(
+      new_inst_id != const_inst_id || new_inst_id == SemIR::ErrorInst::InstId,
+      "No substitutions performed for generic constant {0}",
+      context.insts().Get(inst_id));
+  return new_inst_id;
+}
+
+// Adds instructions to compute the substituted value of `inst_id` in each
+// specific into the eval block for the current generic region. Returns a
+// symbolic constant instruction ID that refers to the substituted constant
+// value in each specific.
+static auto AddGenericConstantToEvalBlock(Context& context,
+                                          SemIR::InstId inst_id)
+    -> SemIR::ConstantId {
+  auto new_inst_id = AddGenericConstantInstToEvalBlock(context, inst_id);
   return context.constant_values().GetAttached(new_inst_id);
+}
+
+auto GetOrAddInstWithSpecificConstantValue(Context& context,
+                                           SemIR::InstId inst_id)
+    -> SemIR::InstId {
+  auto const_id = context.constant_values().GetAttached(inst_id);
+  if (!const_id.is_symbolic()) {
+    return inst_id;
+  }
+
+  // If the instruction's constant value is is already attached to the current
+  // generic, we can use it directly. Otherwise, map to the unattached constant.
+  if (context.constant_values().IsAttached(const_id)) {
+    const auto& symbolic =
+        context.constant_values().GetSymbolicConstant(const_id);
+    if (symbolic.generic_id ==
+        context.generic_region_stack().PeekPendingGeneric().generic_id) {
+      return inst_id;
+    }
+    inst_id = symbolic.inst_id;
+  }
+
+  return AddGenericConstantInstToEvalBlock(context, inst_id);
 }
 
 // Adds an instruction that performs a template action to the eval block for the
@@ -290,26 +356,23 @@ auto AttachDependentInstToCurrentGeneric(Context& context,
   // unattached. This happens for out-of-line redeclarations of members of
   // dependent scopes:
   //
-  //   class A(T:! type) {
+  //   class A(T: type) {
   //     fn F();
   //   }
   //   // Has generic type and constant value, but no generic region.
-  //   fn A(T:! type).F() {}
+  //   fn A(T: type).F() {}
   //
   // TODO: Copy the attached type and constant value from the previous
   // declaration in this case instead of attempting to attach the new
   // declaration to a generic region that we're no longer within.
   if (context.generic_region_stack().Empty()) {
-    // This should only happen for `*Decl` instructions, never for template
-    // actions.
-    CARBON_CHECK((dep_kind & DependentInst::Template) == DependentInst::None);
     return;
   }
 
   context.generic_region_stack().AddDependentInst(dependent_inst.inst_id);
 
   // If the type is symbolic, replace it with a type specific to this generic.
-  if ((dep_kind & DependentInst::SymbolicType) != DependentInst::None) {
+  if (dep_kind.HasAnyOf(DependentInstKind::SymbolicType)) {
     auto inst = context.insts().Get(inst_id);
     auto type_id = AddGenericTypeToEvalBlock(context, SemIR::LocId(inst_id),
                                              inst.type_id());
@@ -327,7 +390,7 @@ auto AttachDependentInstToCurrentGeneric(Context& context,
   // we'll need to evaluate this instruction when forming the specific. Update
   // the constant value of the instruction to refer to the result of that
   // eventual evaluation.
-  if ((dep_kind & DependentInst::SymbolicConstant) != DependentInst::None) {
+  if (dep_kind.HasAnyOf(DependentInstKind::SymbolicConstant)) {
     // Update the constant value to refer to this generic.
     context.constant_values().Set(
         inst_id, AddGenericConstantToEvalBlock(context, inst_id));
@@ -335,7 +398,7 @@ auto AttachDependentInstToCurrentGeneric(Context& context,
 
   // If the instruction is a template action, add it directly to this position
   // in the eval block.
-  if ((dep_kind & DependentInst::Template) != DependentInst::None) {
+  if (dep_kind.HasAnyOf(DependentInstKind::Template)) {
     AddTemplateActionToEvalBlock(context, inst_id);
   }
 }
@@ -392,7 +455,7 @@ auto StartGenericDefinition(Context& context, SemIR::GenericId generic_id)
   // have locally-introduced generic parameters to track:
   //
   // fn F() {
-  //   let T:! type = i32;
+  //   let generic T: type = i32;
   //   var x: T;
   // }
   context.generic_region_stack().Push(
@@ -408,9 +471,6 @@ auto StartGenericDefinition(Context& context, SemIR::GenericId generic_id)
 auto DiscardGenericDecl(Context& context) -> void {
   // Unattach any types and constant values we might have created in the
   // generic.
-  // TODO: We should re-evaluate the contents of the eval block in a synthesized
-  // specific to form these values, in order to propagate the values of local
-  // `let :!` bindings.
   for (auto inst_id : context.generic_region_stack().PeekDependentInsts()) {
     // Note that `Get` returns an instruction with an unattached type.
     context.sem_ir().insts().Set(inst_id, context.insts().Get(inst_id));
@@ -424,7 +484,7 @@ auto DiscardGenericDecl(Context& context) -> void {
 
 auto BuildGeneric(Context& context, SemIR::InstId decl_id) -> SemIR::GenericId {
   auto all_bindings =
-      context.scope_stack().compile_time_bindings_stack().PeekAllValues();
+      context.scope_stack().compile_time_binding_stack().PeekAllValues();
 
   if (all_bindings.empty()) {
     CARBON_CHECK(context.generic_region_stack().PeekEvalBlock().empty(),
@@ -462,8 +522,6 @@ auto BuildGeneric(Context& context, SemIR::InstId decl_id) -> SemIR::GenericId {
     context.generics().Get(generic_id) = generic;
   }
 
-  // MakeSelfSpecificId could cause something to be imported, which would
-  // invalidate the return value of `context.generics().Get(generic_id)`.
   auto self_specific_id = MakeSelfSpecificId(context, generic_id);
   context.generics().Get(generic_id).self_specific_id = self_specific_id;
   return generic_id;
@@ -650,25 +708,18 @@ auto ResolveSpecificDecl(Context& context, SemIR::LocId loc_id,
                          SemIR::SpecificId specific_id) -> void {
   // If this is the first time we've formed this specific, evaluate its decl
   // block to form information about the specific.
-  if (!context.specifics().Get(specific_id).decl_block_id.has_value()) {
-    // Set a placeholder value as the decl block ID so we won't attempt to
-    // recursively resolve the same specific.
-    context.specifics().Get(specific_id).decl_block_id =
-        SemIR::InstBlockId::Empty;
-
-    auto decl_block_id =
-        TryEvalBlockForSpecific(context, loc_id, specific_id,
-                                SemIR::GenericInstIndex::Region::Declaration);
-    // Note that TryEvalBlockForSpecific may reallocate the list of specifics,
-    // so re-lookup the specific here.
-    context.specifics().Get(specific_id).decl_block_id = decl_block_id;
+  auto& specific = context.specifics().Get(specific_id);
+  if (!specific.decl_block_id.has_value()) {
+    TryEvalBlockForSpecific(context, loc_id, specific_id,
+                            SemIR::GenericInstIndex::Region::Declaration);
   }
 }
 
 auto MakeSpecific(Context& context, SemIR::LocId loc_id,
                   SemIR::GenericId generic_id, SemIR::InstBlockId args_id)
     -> SemIR::SpecificId {
-  auto specific_id = context.specifics().GetOrAdd(generic_id, args_id);
+  auto specific_id = context.specifics().GetOrAdd(
+      generic_id, args_id, context.eval_impl_lookup_to_identified_witness());
   ResolveSpecificDecl(context, loc_id, specific_id);
   return specific_id;
 }
@@ -696,7 +747,9 @@ static auto MakeSelfSpecificId(Context& context, SemIR::GenericId generic_id)
     arg_ids.push_back(context.constant_values().GetConstantInstId(arg_id));
   }
   auto args_id = context.inst_blocks().AddCanonical(arg_ids);
-  return context.specifics().GetOrAdd(generic_id, args_id);
+  // Self specifics are not created as part of identifying a facet type.
+  CARBON_CHECK(!context.eval_impl_lookup_to_identified_witness());
+  return context.specifics().GetOrAdd(generic_id, args_id, false);
 }
 
 auto MakeSelfSpecific(Context& context, SemIR::LocId loc_id,
@@ -711,31 +764,31 @@ auto MakeSelfSpecific(Context& context, SemIR::LocId loc_id,
 }
 
 auto ResolveSpecificDefinition(Context& context, SemIR::LocId loc_id,
-                               SemIR::SpecificId specific_id) -> bool {
+                               SemIR::SpecificId specific_id)
+    -> DefinitionResolution {
   // TODO: Handle recursive resolution of the same generic definition.
   auto& specific = context.specifics().Get(specific_id);
   auto generic_id = specific.generic_id;
   CARBON_CHECK(generic_id.has_value(), "Specific with no generic ID");
 
-  if (!specific.definition_block_id.has_value()) {
-    // Evaluate the eval block for the definition of the generic.
-    auto& generic = context.generics().Get(generic_id);
-    if (!generic.definition_block_id.has_value()) {
-      // The generic is not defined yet.
-      return false;
-    }
-    auto definition_block_id = TryEvalBlockForSpecific(
-        context, loc_id, specific_id, SemIR::GenericInstIndex::Definition);
-    // Note that TryEvalBlockForSpecific may reallocate the list of specifics,
-    // so re-lookup the specific here.
-    context.specifics().Get(specific_id).definition_block_id =
-        definition_block_id;
+  if (specific.definition_block_id.has_value()) {
+    return DefinitionResolution::PreviouslyResolved;
   }
-  return true;
+
+  // Evaluate the eval block for the definition of the generic.
+  auto& generic = context.generics().Get(generic_id);
+  CARBON_CHECK(generic.decl_block_id.has_value(), "missing declaration");
+  if (!generic.definition_block_id.has_value()) {
+    return DefinitionResolution::NotDefinedYet;
+  }
+
+  TryEvalBlockForSpecific(context, loc_id, specific_id,
+                          SemIR::GenericInstIndex::Definition);
+  return DefinitionResolution::NewlyResolved;
 }
 
 auto DiagnoseIfGenericMissingExplicitParameters(
-    Context& context, SemIR::EntityWithParamsBase& entity_base) -> void {
+    Context& context, const SemIR::EntityWithParamsBase& entity_base) -> void {
   if (!entity_base.implicit_param_patterns_id.has_value() ||
       entity_base.param_patterns_id.has_value()) {
     return;
@@ -745,6 +798,161 @@ auto DiagnoseIfGenericMissingExplicitParameters(
                     "expected explicit parameters after implicit parameters");
   context.emitter().Emit(entity_base.last_param_node_id,
                          GenericMissingExplicitParameters);
+}
+
+static auto ValidateGenericWithoutAndWithSelfMatch(
+    Context& context, SemIR::GenericId generic_without_self_id,
+    SemIR::GenericId generic_with_self_id,
+    SemIR::SpecificId specific_without_self_id) -> void {
+  CARBON_CHECK(
+      generic_without_self_id.has_value() ==
+          specific_without_self_id.has_value(),
+      "Have a generic-without-self {0} but no specific-without-self {1} or "
+      "vice-versa",
+      generic_without_self_id, specific_without_self_id);
+
+  CARBON_CHECK(
+      generic_with_self_id.has_value(),
+      "Missing a generic ID for generic-with-self that should always exist.");
+  const auto& generic_with_self = context.generics().Get(generic_with_self_id);
+
+  auto generic_with_self_decl = context.insts().Get(generic_with_self.decl_id);
+  CARBON_CHECK(
+      (generic_with_self_decl.IsOneOf<SemIR::InterfaceWithSelfDecl,
+                                      SemIR::NamedConstraintWithSelfDecl>()),
+      "generic-with-self {0} should be a generic for an "
+      "InterfaceWithSelfDecl or NamedConstraintWithSelfDecl, found {1}",
+      generic_with_self, generic_with_self_decl);
+
+  if (!generic_without_self_id.has_value()) {
+    return;
+  }
+
+  const auto& generic_without_self =
+      context.generics().Get(generic_without_self_id);
+  const auto& specific_without_self =
+      context.specifics().Get(specific_without_self_id);
+
+  CARBON_CHECK(specific_without_self.generic_id == generic_without_self_id,
+               "specific-without-self {0} is not a specific for the "
+               "generic-without-self {1}",
+               specific_without_self, generic_without_self);
+
+  auto generic_without_self_decl =
+      context.insts().Get(generic_without_self.decl_id);
+
+  CARBON_KIND_SWITCH(generic_without_self_decl) {
+    case CARBON_KIND(SemIR::InterfaceDecl without_self_decl): {
+      auto with_self_decl =
+          generic_with_self_decl.As<SemIR::InterfaceWithSelfDecl>();
+      CARBON_CHECK(
+          without_self_decl.interface_id == with_self_decl.interface_id,
+          "Found generic-without-self for interface {0}, and generic-with-self "
+          "for interface {1}; expected the same interface for both",
+          context.interfaces().Get(without_self_decl.interface_id),
+          context.interfaces().Get(with_self_decl.interface_id));
+      break;
+    }
+    case CARBON_KIND(SemIR::NamedConstraintDecl without_self_decl): {
+      auto with_self_decl =
+          generic_with_self_decl.As<SemIR::NamedConstraintWithSelfDecl>();
+      CARBON_CHECK(
+          without_self_decl.named_constraint_id ==
+              with_self_decl.named_constraint_id,
+          "Found generic-without-self for constraint {0}, and "
+          "generic-with-self for named constraint {1}; expected the same named "
+          "constraint for both",
+          context.named_constraints().Get(
+              without_self_decl.named_constraint_id),
+          context.named_constraints().Get(with_self_decl.named_constraint_id));
+      break;
+    }
+    default:
+      CARBON_FATAL(
+          "generic-without-self {0} should be a generic for an InterfaceDecl "
+          "or NamedConstraintDecl, found {1}",
+          generic_without_self, generic_without_self_decl);
+  }
+}
+
+auto MakeSpecificWithInnerSelf(Context& context, SemIR::LocId loc_id,
+                               SemIR::GenericId generic_without_self_id,
+                               SemIR::GenericId generic_with_self_id,
+                               SemIR::SpecificId specific_without_self_id,
+                               SemIR::ConstantId self_facet)
+    -> SemIR::SpecificId {
+  ValidateGenericWithoutAndWithSelfMatch(context, generic_without_self_id,
+                                         generic_with_self_id,
+                                         specific_without_self_id);
+
+  auto outer_args_id =
+      context.specifics().GetArgsOrEmpty(specific_without_self_id);
+  auto outer_args = context.inst_blocks().Get(outer_args_id);
+
+  llvm::SmallVector<SemIR::InstId> args;
+  args.reserve(outer_args.size() + 1);
+  llvm::append_range(args, outer_args);
+
+  if (self_facet == SemIR::ErrorInst::ConstantId) {
+    args.push_back(SemIR::ErrorInst::InstId);
+  } else {
+    // Use the canonical facet for self in order to produce fewer specifics.
+    auto self_facet_inst_id = context.constant_values().GetInstId(
+        GetCanonicalFacet(context, self_facet));
+    CARBON_CHECK(context.types().Is<SemIR::FacetType>(
+        context.insts().Get(self_facet_inst_id).type_id()));
+    args.push_back(self_facet_inst_id);
+  }
+
+  auto specific_id = MakeSpecific(context, loc_id, generic_with_self_id, args);
+  ResolveSpecificDefinition(context, loc_id, specific_id);
+  return specific_id;
+}
+
+auto CopySpecificToGeneric(Context& context, SemIR::LocId loc_id,
+                           SemIR::SpecificId specific_id,
+                           SemIR::GenericId target_generic_id)
+    -> SemIR::SpecificId {
+  if (!specific_id.has_value()) {
+    const auto& target_generic = context.generics().Get(target_generic_id);
+    auto target_bindings =
+        context.inst_blocks().Get(target_generic.bindings_id);
+    CARBON_CHECK(target_bindings.empty());
+    return SemIR::SpecificId::None;
+  }
+
+  const auto& specific = context.specifics().Get(specific_id);
+  auto source_generic_id = specific.generic_id;
+
+  const auto& source_generic = context.generics().Get(source_generic_id);
+  const auto& target_generic = context.generics().Get(target_generic_id);
+  auto source_bindings = context.inst_blocks().Get(source_generic.bindings_id);
+  auto target_bindings = context.inst_blocks().Get(target_generic.bindings_id);
+  for (auto [source, target] :
+       llvm::zip_equal(source_bindings, target_bindings)) {
+    CARBON_CHECK(context.constant_values().Get(source) ==
+                 context.constant_values().Get(target));
+  }
+
+  auto args_id = context.specifics().GetArgsOrEmpty(specific_id);
+  return MakeSpecific(context, loc_id, target_generic_id, args_id);
+}
+
+auto DiagnoseImplsOnNonFacetType(Context& context, SemIR::LocId loc_id)
+    -> void {
+  CARBON_DIAGNOSTIC(
+      ImplsOnNonFacetType, Error,
+      "right argument of `impls` requirement must be a facet type");
+  context.emitter().Emit(loc_id, ImplsOnNonFacetType);
+}
+
+auto GetScrutineeTypeInSpecific(const Context& context,
+                                SemIR::InstId pattern_id,
+                                SemIR::SpecificId specific_id)
+    -> SemIR::TypeId {
+  const auto& sem_ir = context.sem_ir();
+  return ExtractScrutineeType(
+      sem_ir, SemIR::GetTypeOfInstInSpecific(sem_ir, specific_id, pattern_id));
 }
 
 }  // namespace Carbon::Check

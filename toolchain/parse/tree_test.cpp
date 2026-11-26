@@ -13,7 +13,7 @@
 
 #include "common/raw_string_ostream.h"
 #include "toolchain/base/shared_value_stores.h"
-#include "toolchain/diagnostics/diagnostic_emitter.h"
+#include "toolchain/diagnostics/emitter.h"
 #include "toolchain/diagnostics/mocks.h"
 #include "toolchain/lex/lex.h"
 #include "toolchain/lex/tokenized_buffer.h"
@@ -103,8 +103,9 @@ TEST_F(TreeTest, PrintPostorderAsYaml) {
       Yaml::Mapping(ElementsAre(Pair("kind", "FileStart"), Pair("text", ""))),
       Yaml::Mapping(
           ElementsAre(Pair("kind", "FunctionIntroducer"), Pair("text", "fn"))),
-      Yaml::Mapping(ElementsAre(Pair("kind", "IdentifierNameBeforeParams"),
-                                Pair("text", "F"))),
+      Yaml::Mapping(
+          ElementsAre(Pair("kind", "IdentifierNameMaybeBeforeSignature"),
+                      Pair("text", "F"))),
       Yaml::Mapping(ElementsAre(Pair("kind", "ExplicitParamListStart"),
                                 Pair("text", "("))),
       Yaml::Mapping(ElementsAre(Pair("kind", "ExplicitParamList"),
@@ -126,7 +127,7 @@ TEST_F(TreeTest, PrintPreorderAsYaml) {
       compile_helper_.GetTokenizedBufferWithTreeAndSubtrees("fn F();");
   EXPECT_FALSE(tree_and_subtrees.tree().has_errors());
   RawStringOstream print_stream;
-  tree_and_subtrees.PrintPreorder(print_stream);
+  tree_and_subtrees.PrintYamlPreorder(print_stream);
 
   auto param_list = Yaml::Sequence(ElementsAre(Yaml::Mapping(
       ElementsAre(Pair("node_index", "3"),
@@ -136,9 +137,10 @@ TEST_F(TreeTest, PrintPreorderAsYaml) {
       Yaml::Mapping(ElementsAre(Pair("node_index", "1"),
                                 Pair("kind", "FunctionIntroducer"),
                                 Pair("text", "fn"))),
-      Yaml::Mapping(ElementsAre(Pair("node_index", "2"),
-                                Pair("kind", "IdentifierNameBeforeParams"),
-                                Pair("text", "F"))),
+      Yaml::Mapping(
+          ElementsAre(Pair("node_index", "2"),
+                      Pair("kind", "IdentifierNameMaybeBeforeSignature"),
+                      Pair("text", "F"))),
       Yaml::Mapping(ElementsAre(Pair("node_index", "4"),
                                 Pair("kind", "ExplicitParamList"),
                                 Pair("text", ")"), Pair("subtree_size", "2"),
@@ -174,6 +176,22 @@ TEST_F(TreeTest, HighRecursion) {
   options.consumer = &consumer;
   Tree tree = Parse(tokens, options);
   EXPECT_FALSE(tree.has_errors());
+}
+
+TEST_F(TreeTest, IncompleteLambdaRecovers) {
+  // An incomplete lambda -- a `fn` introducer with no body, here `(fn)` -- must
+  // still parse to a structurally valid tree (a `Lambda` node with a
+  // placeholder body) rather than leaving an orphaned introducer where an
+  // expression is required, which would fail the parser's own tree
+  // verification.
+  Lex::TokenizedBuffer& tokens =
+      compile_helper_.GetTokenizedBuffer("var x: auto = (fn);");
+  ASSERT_FALSE(tokens.has_errors());
+  ::testing::NiceMock<Testing::MockDiagnosticConsumer> consumer;
+  Parse::ParseOptions options;
+  options.consumer = &consumer;
+  Tree tree = Parse(tokens, options);
+  EXPECT_TRUE(tree.has_errors());
 }
 
 }  // namespace

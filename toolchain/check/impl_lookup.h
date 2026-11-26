@@ -8,6 +8,7 @@
 #include <variant>
 
 #include "toolchain/check/context.h"
+#include "toolchain/check/identified_facet_type.h"
 #include "toolchain/sem_ir/ids.h"
 #include "toolchain/sem_ir/inst.h"
 #include "toolchain/sem_ir/typed_insts.h"
@@ -34,9 +35,24 @@ namespace Carbon::Check {
 //
 // - An error value, indicating the program is invalid and a diagonstic has been
 //   produced, either in this function or before.
+//
+// TODO: The query facet type could be a TypeId since it's always a FacetType.
 auto LookupImplWitness(Context& context, SemIR::LocId loc_id,
                        SemIR::ConstantId query_self_const_id,
-                       SemIR::ConstantId query_facet_type_const_id)
+                       SemIR::ConstantId query_facet_type_const_id,
+                       bool diagnose = true) -> SemIR::InstBlockIdOrError;
+
+// Construct witnesses for a `facet_value` from the facet type of a `.Self`.
+//
+// This does not actually perform lookup, but constructs witnesses anyways, so
+// can't be used in most cases. This is specifically for the case where we are
+// replacing `.Self` with another facet. Since it is replacing `.Self` we know
+// that it implements the facet type of the `.Self`. So we can construct
+// witnesses for the interfaces in that facet type.
+auto MakeWitnessesForPeriodSelfTypeWithoutLookup(Context& context,
+                                                 SemIR::LocId loc_id,
+                                                 SemIR::ConstantId facet_value,
+                                                 SemIR::ConstantId period_self)
     -> SemIR::InstBlockIdOrError;
 
 // Returns whether the query matches against the given impl. This is like a
@@ -45,68 +61,41 @@ auto LookupImplWitness(Context& context, SemIR::LocId loc_id,
 auto LookupMatchesImpl(Context& context, SemIR::LocId loc_id,
                        SemIR::ConstantId query_self_const_id,
                        SemIR::SpecificInterface query_specific_interface,
-                       SemIR::ImplId target_impl) -> bool;
+                       SemIR::ImplId target_impl_id) -> bool;
 
-// The result of EvalLookupSingleImplWitness(). It can be one of:
-// - No value. Lookup failed to find an impl declaration.
-// - A concrete value. Lookup found a concrete impl declaration that can be
-//   used definitively.
-// - A symbolic value. Lookup found an impl but it is not returned since lookup
-//   will need to be done again with a more specific query to look for
-//   specializations.
-class [[nodiscard]] EvalImplLookupResult {
- public:
-  static auto MakeNone() -> EvalImplLookupResult {
-    return EvalImplLookupResult(SemIR::InstId::None);
-  }
-  static auto MakeFinal(SemIR::InstId inst_id) -> EvalImplLookupResult {
-    return EvalImplLookupResult(inst_id);
-  }
-  static auto MakeNonFinal() -> EvalImplLookupResult {
-    return EvalImplLookupResult(FoundNonFinalImpl());
-  }
+// Given a self facet, returns the canonical query self for a LookupImplWitness
+// instruction. The canonicalization looks through `FacetValue` and makes a
+// canonical form for `facet` and `facet as type`.
+//
+// If the input self facet is a `FacetValue` that is looked through, it can be
+// returned in `out_facet_value`, in order to preserve its facet type and
+// witnesses.
+auto GetCanonicalQuerySelfForLookupImplWitness(
+    Context& context, SemIR::ConstantId self,
+    SemIR::InstId* out_facet_value = nullptr) -> SemIR::ConstantId;
 
-  // True if a concrete impl witness was found or a non-final impl. In the
-  // latter case the InstId of the impl's witness is not returned, only the fact
-  // that it exists.
-  auto has_value() const -> bool {
-    return std::holds_alternative<FoundNonFinalImpl>(result_) ||
-           std::get<SemIR::InstId>(result_).has_value();
-  }
-
-  // True if there is a concrete witness in the result. If false, and
-  // `has_value()` is true, it means a non-final impl was found and a further
-  // more specific query will need to be done.
-  auto has_concrete_value() const -> bool {
-    const auto* inst_id = std::get_if<SemIR::InstId>(&result_);
-    return inst_id && inst_id->has_value();
-  }
-
-  // Only valid if `has_concrete_value()` is true. Returns the witness id for
-  // the found impl declaration, or None if `has_value()` is false.
-  auto concrete_witness() const -> SemIR::InstId {
-    return std::get<SemIR::InstId>(result_);
-  }
-
- private:
-  struct FoundNonFinalImpl {};
-
-  explicit EvalImplLookupResult(SemIR::InstId inst_id) : result_(inst_id) {}
-  explicit EvalImplLookupResult(FoundNonFinalImpl f) : result_(f) {}
-
-  std::variant<SemIR::InstId, FoundNonFinalImpl> result_;
+// The kind of impl lookup being performed by a call to
+// `EvalLookupSingleFinalWitness`.
+enum class EvalImplLookupMode {
+  // This is a regular impl lookup performed during check. If we produce a final
+  // witness value that uses a specializable impl, the query will be poisoned so
+  // that we will recheck it at the end of the compilation.
+  Normal,
+  // This is a re-check of a poisoned lookup being performed at the end of a
+  // file. This disables any caching of lookup results for this query and redoes
+  // the impl lookup.
+  RecheckPoisonedLookup,
 };
 
-// Looks for a witness instruction of an impl declaration for a query consisting
-// of a type value or facet value, and a single interface. This is for eval to
-// execute lookup via the LookupImplWitness instruction. It does not consider
-// the self facet value for finding a witness, since LookupImplWitness() would
-// have found that and not caused us to defer lookup to here.
-auto EvalLookupSingleImplWitness(Context& context, SemIR::LocId loc_id,
-                                 SemIR::LookupImplWitness eval_query,
-                                 SemIR::InstId non_canonical_query_self_inst_id,
-                                 bool poison_concrete_results)
-    -> EvalImplLookupResult;
+// Looks for a final witness for an impl lookup query consisting of a self (type
+// or facet) and a single interface. This is for eval to execute lookup via the
+// `LookupImplWitness` instruction. Since this query is re-evaluated against
+// specifics, it provides monomorphization of the impl lookup, which allows for
+// finding specializations.
+auto EvalLookupSingleFinalWitness(Context& context, SemIR::LocId loc_id,
+                                  SemIR::LookupImplWitness eval_query,
+                                  SemIR::InstId self_facet_value_inst_id,
+                                  EvalImplLookupMode mode) -> SemIR::ConstantId;
 
 }  // namespace Carbon::Check
 

@@ -23,20 +23,22 @@ fn Concat(a_val: i64, b_val: i64) -> i64 {
 }
 
 class Equation {
+  impl as Core.UnformedInit {}
+
   fn Read() -> Equation {
     returned var me: Equation;
     me.num_operands = 0;
-    ReadInt64(&me.result);
-    ConsumeChar(0x3A);
-    while (ConsumeChar(0x20)) {
-      ReadInt64(&me.operands[me.num_operands]);
+    ReadInt(ref me.result);
+    ConsumeChar(':');
+    while (ConsumeChar(' ')) {
+      ReadInt(ref me.operands[me.num_operands]);
       ++me.num_operands;
     }
     while (SkipNewline()) {}
     return var;
   }
 
-  fn SolveFrom[self: Self](start: i32, value: i64, concat: bool) -> bool {
+  fn SolveFrom(self, start: i32, value: i64, concat: bool) -> bool {
     if (value > self.result) {
       return false;
     }
@@ -48,7 +50,7 @@ class Equation {
            (concat and self.SolveFrom(start + 1, Concat(value, self.operands[start]), true));
   }
 
-  fn Solve[self: Self](concat: bool) -> bool {
+  fn Solve(self, concat: bool) -> bool {
     return self.SolveFrom(1, self.operands[0], concat);
   }
 

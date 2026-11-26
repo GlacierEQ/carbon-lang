@@ -6,8 +6,6 @@
 
 library "day5_common";
 
-import Core library "range";
-
 import library "io_utils";
 
 fn PageMask(page: i32) -> Core.UInt(100) {
@@ -16,6 +14,8 @@ fn PageMask(page: i32) -> Core.UInt(100) {
 }
 
 class Rules {
+  impl as Core.UnformedInit {}
+
   fn Read() -> Rules {
     returned var rules: Rules;
     for (i: i32 in Core.Range(100)) {
@@ -24,14 +24,14 @@ class Rules {
 
     var a: i32;
     var b: i32;
-    while (ReadInt(&a) and ConsumeChar(0x7C) and ReadInt(&b)) {
+    while (ReadInt(ref a) and ConsumeChar('|') and ReadInt(ref b)) {
       rules.disallowed_before[a] |= PageMask(b);
       SkipNewline();
     }
     return var;
   }
 
-  fn IsValidOrder[self: Self](a: i32, b: i32) -> bool {
+  fn IsValidOrder(self, a: i32, b: i32) -> bool {
     return self.disallowed_before[b] & PageMask(a) == 0;
   }
 
@@ -39,6 +39,8 @@ class Rules {
 };
 
 class PageList {
+  impl as Core.UnformedInit {}
+
   fn Empty() -> PageList {
     returned var me: PageList;
     me.num_pages = 0;
@@ -49,24 +51,24 @@ class PageList {
     returned var me: PageList = Empty();
 
     var page: i32;
-    if (not ReadInt(&page)) {
+    if (not ReadInt(ref page)) {
       return var;
     }
     me.Add(page);
-    while (ConsumeChar(0x2C)) {
-      ReadInt(&page);
+    while (ConsumeChar(',')) {
+      ReadInt(ref page);
       me.Add(page);
     }
     SkipNewline();
     return var;
   }
 
-  fn Add[addr self: Self*](page: i32) {
-    self->pages[self->num_pages] = page;
-    ++self->num_pages;
+  fn Add(ref self, page: i32) {
+    self.pages[self.num_pages] = page;
+    ++self.num_pages;
   }
 
-  fn FollowsRules[self: Self](rules: Rules) -> bool {
+  fn FollowsRules(self, rules: Rules) -> bool {
     var seen: Core.UInt(100) = 0;
     for (i: i32 in Core.Range(self.num_pages)) {
       let page: i32 = self.pages[i];
@@ -78,7 +80,7 @@ class PageList {
     return true;
   }
 
-  fn IsPossibleFirstPage[self: Self](rules: Rules, page: i32) -> bool {
+  fn IsPossibleFirstPage(self, rules: Rules, page: i32) -> bool {
     for (i: i32 in Core.Range(self.num_pages)) {
       if (not rules.IsValidOrder(page, self.pages[i])) {
         return false;
@@ -87,12 +89,12 @@ class PageList {
     return true;
   }
 
-  fn ExtractPossibleFirstPage[addr self: Self*](rules: Rules) -> i32 {
-    for (i: i32 in Core.Range(self->num_pages)) {
-      var page: i32 = self->pages[i];
-      if (self->IsPossibleFirstPage(rules, page)) {
-        self->pages[i] = self->pages[self->num_pages - 1];
-        --self->num_pages;
+  fn ExtractPossibleFirstPage(ref self, rules: Rules) -> i32 {
+    for (i: i32 in Core.Range(self.num_pages)) {
+      var page: i32 = self.pages[i];
+      if (self.IsPossibleFirstPage(rules, page)) {
+        self.pages[i] = self.pages[self.num_pages - 1];
+        --self.num_pages;
         return page;
       }
     }
@@ -100,7 +102,7 @@ class PageList {
     return 0;
   }
 
-  fn MiddlePage[self: Self]() -> i32 {
+  fn MiddlePage(self) -> i32 {
     return self.pages[self.num_pages / 2];
   }
 

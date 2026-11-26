@@ -4,35 +4,58 @@
 
 load("//bazel/cc_rules:defs.bzl", "cc_library", "cc_test")
 load("//bazel/manifest:defs.bzl", "manifest")
+load("//testing/fuzzing:rules.bzl", "cc_fuzz_test")
 
 package(default_visibility = ["//visibility:public"])
 
 cc_library(
-    name = "diagnostic_emitter",
-    srcs = [
-        "diagnostic.cpp",
-        "diagnostic_consumer.cpp",
-    ],
+    name = "emitter",
     hdrs = [
+        "consumer.h",
         "diagnostic.h",
-        "diagnostic_consumer.h",
-        "diagnostic_emitter.h",
+        "emitter.h",
     ],
     deps = [
-        ":diagnostic_kind",
         ":format_providers",
+        ":kind",
         "//common:check",
         "//common:ostream",
         "@llvm-project//llvm:Support",
     ],
 )
 
-cc_test(
-    name = "diagnostic_emitter_test",
-    size = "small",
-    srcs = ["diagnostic_emitter_test.cpp"],
+cc_library(
+    name = "renderer",
+    srcs = [
+        "renderer.cpp",
+        "stream_consumer.cpp",
+    ],
+    hdrs = [
+        "renderer.h",
+        "stream_consumer.h",
+    ],
     deps = [
-        ":diagnostic_emitter",
+        ":emitter",
+        ":format_providers",
+        ":kind",
+        "//common:check",
+        "//common:ostream",
+        "//common/terminal:buffer",
+        "//common/terminal:capabilities",
+        "//common/terminal:color",
+        "//common/terminal:metrics",
+        "//common/terminal:output_buffer_ref",
+        "//common/terminal:style",
+        "@llvm-project//llvm:Support",
+    ],
+)
+
+cc_test(
+    name = "emitter_test",
+    size = "small",
+    srcs = ["emitter_test.cpp"],
+    deps = [
+        ":emitter",
         ":mocks",
         "//testing/base:gtest_main",
         "@googletest//:gtest",
@@ -40,12 +63,44 @@ cc_test(
     ],
 )
 
+cc_test(
+    name = "renderer_test",
+    size = "small",
+    srcs = ["renderer_test.cpp"],
+    deps = [
+        ":emitter",
+        ":renderer",
+        "//common:raw_string_ostream",
+        "//common/terminal:capabilities",
+        "//common/terminal:metrics",
+        "//testing/base:gtest_main",
+        "@googletest//:gtest",
+        "@llvm-project//llvm:Support",
+    ],
+)
+
+cc_fuzz_test(
+    name = "renderer_fuzzer",
+    size = "small",
+    srcs = ["renderer_fuzzer.cpp"],
+    corpus = glob(["fuzzer_corpus/*"]),
+    deps = [
+        ":emitter",
+        ":renderer",
+        "//common:check",
+        "//common/terminal:capabilities",
+        "//common/terminal:output_buffer_ref",
+        "//testing/fuzzing:libfuzzer_header",
+        "@llvm-project//llvm:Support",
+    ],
+)
+
 cc_library(
-    name = "diagnostic_kind",
-    srcs = ["diagnostic_kind.cpp"],
-    hdrs = ["diagnostic_kind.h"],
+    name = "kind",
+    srcs = ["kind.cpp"],
+    hdrs = ["kind.h"],
     textual_hdrs = [
-        "diagnostic_kind.def",
+        "kind.def",
     ],
     deps = [
         "//common:enum_base",
@@ -67,7 +122,7 @@ cc_test(
         "//toolchain/testing:all_testdata",
     ],
     deps = [
-        ":diagnostic_kind",
+        ":kind",
         "//testing/base:gtest_main",
         "//toolchain/testing:coverage_helper",
         "@abseil-cpp//absl/flags:flag",
@@ -79,7 +134,7 @@ cc_library(
     name = "file_diagnostics",
     hdrs = ["file_diagnostics.h"],
     deps = [
-        ":diagnostic_emitter",
+        ":emitter",
         "@llvm-project//llvm:Support",
     ],
 )
@@ -100,7 +155,7 @@ cc_test(
     size = "small",
     srcs = ["format_providers_test.cpp"],
     deps = [
-        ":diagnostic_emitter",
+        ":emitter",
         ":format_providers",
         ":mocks",
         "//testing/base:gtest_main",
@@ -114,29 +169,29 @@ cc_library(
     testonly = 1,
     hdrs = ["null_diagnostics.h"],
     deps = [
-        ":diagnostic_emitter",
+        ":emitter",
         "@llvm-project//llvm:Support",
     ],
 )
 
 cc_library(
-    name = "sorting_diagnostic_consumer",
-    hdrs = ["sorting_diagnostic_consumer.h"],
+    name = "sorting_consumer",
+    hdrs = ["sorting_consumer.h"],
     deps = [
-        ":diagnostic_emitter",
+        ":emitter",
         "//common:check",
         "@llvm-project//llvm:Support",
     ],
 )
 
 cc_test(
-    name = "sorting_diagnostic_consumer_test",
+    name = "sorting_consumer_test",
     size = "small",
-    srcs = ["sorting_diagnostic_consumer_test.cpp"],
+    srcs = ["sorting_consumer_test.cpp"],
     deps = [
-        ":diagnostic_emitter",
+        ":emitter",
         ":mocks",
-        ":sorting_diagnostic_consumer",
+        ":sorting_consumer",
         "//testing/base:gtest_main",
         "@googletest//:gtest",
         "@llvm-project//llvm:Support",
@@ -149,8 +204,13 @@ cc_library(
     srcs = ["mocks.cpp"],
     hdrs = ["mocks.h"],
     deps = [
-        ":diagnostic_emitter",
+        ":emitter",
         "@googletest//:gtest",
         "@llvm-project//llvm:Support",
     ],
+)
+
+filegroup(
+    name = "testdata",
+    srcs = glob(["testdata/**/*.carbon"]),
 )

@@ -6,6 +6,7 @@
 
 #include "toolchain/check/call.h"
 #include "toolchain/check/context.h"
+#include "toolchain/check/convert.h"
 #include "toolchain/check/handle.h"
 #include "toolchain/check/inst.h"
 #include "toolchain/check/literal.h"
@@ -19,29 +20,28 @@ namespace Carbon::Check {
 
 auto HandleParseNode(Context& context, Parse::BoolLiteralFalseId node_id)
     -> bool {
-  AddInstAndPush<SemIR::BoolLiteral>(
-      context, node_id,
-      {.type_id = GetSingletonType(context, SemIR::BoolType::TypeInstId),
-       .value = SemIR::BoolValue::False});
+  context.node_stack().Push(
+      node_id, MakeBoolLiteral(context, node_id, SemIR::BoolValue::False));
   return true;
 }
 
 auto HandleParseNode(Context& context, Parse::BoolLiteralTrueId node_id)
     -> bool {
-  AddInstAndPush<SemIR::BoolLiteral>(
-      context, node_id,
-      {.type_id = GetSingletonType(context, SemIR::BoolType::TypeInstId),
-       .value = SemIR::BoolValue::True});
+  context.node_stack().Push(
+      node_id, MakeBoolLiteral(context, node_id, SemIR::BoolValue::True));
   return true;
 }
 
 auto HandleParseNode(Context& context, Parse::CharLiteralId node_id) -> bool {
   auto value = context.tokens().GetCharLiteralValue(
       context.parse_tree().node_token(node_id));
+  auto char_id = SemIR::CharId::ForCodePoint(llvm::APInt(32, value.value));
+  CARBON_CHECK(char_id.has_value(), "Invalid character literal parsed: {0}",
+               value.value);
   auto inst_id = AddInst<SemIR::CharLiteralValue>(
       context, node_id,
       {.type_id = GetSingletonType(context, SemIR::CharLiteralType::TypeInstId),
-       .value = SemIR::CharId(value.value)});
+       .value = *char_id});
   context.node_stack().Push(node_id, inst_id);
   return true;
 }
@@ -55,62 +55,35 @@ auto HandleParseNode(Context& context, Parse::IntLiteralId node_id) -> bool {
 }
 
 auto HandleParseNode(Context& context, Parse::RealLiteralId node_id) -> bool {
-  // Convert the real literal to an llvm::APFloat and add it to the floats
-  // ValueStore. In the future this would use an arbitrary precision Rational
-  // type.
-  //
-  // TODO: Implement Carbon's actual implicit conversion rules for
-  // floating-point constants, as per the design
-  // docs/design/expressions/implicit_conversions.md
   auto real_id =
       context.tokens().GetRealLiteral(context.parse_tree().node_token(node_id));
-  auto real_value = context.sem_ir().reals().Get(real_id);
-
-  if (real_value.mantissa.getActiveBits() > 64) {
-    CARBON_DIAGNOSTIC(RealMantissaTooLargeForI64, Error,
-                      "real mantissa with value {0} does not fit in i64",
-                      llvm::APSInt);
-    context.emitter().Emit(node_id, RealMantissaTooLargeForI64,
-                           llvm::APSInt(real_value.mantissa, true));
-    context.node_stack().Push(node_id, SemIR::ErrorInst::InstId);
-    return true;
-  }
-
-  if (real_value.exponent.getSignificantBits() > 64) {
-    CARBON_DIAGNOSTIC(RealExponentTooLargeForI64, Error,
-                      "real exponent with value {0} does not fit in i64",
-                      llvm::APSInt);
-    context.emitter().Emit(node_id, RealExponentTooLargeForI64,
-                           llvm::APSInt(real_value.exponent, false));
-    context.node_stack().Push(node_id, SemIR::ErrorInst::InstId);
-    return true;
-  }
-
-  double double_val = real_value.mantissa.getZExtValue() *
-                      std::pow((real_value.is_decimal ? 10 : 2),
-                               real_value.exponent.getSExtValue());
-
-  auto float_id = context.sem_ir().floats().Add(llvm::APFloat(double_val));
-  AddInstAndPush<SemIR::FloatValue>(
+  AddInstAndPush<SemIR::FloatLiteralValue>(
       context, node_id,
-      {.type_id = GetSingletonType(context, SemIR::LegacyFloatType::TypeInstId),
-       .float_id = float_id});
+      {.type_id =
+           GetSingletonType(context, SemIR::FloatLiteralType::TypeInstId),
+       .real_id = real_id});
   return true;
 }
 
 auto HandleParseNode(Context& context, Parse::StringLiteralId node_id) -> bool {
-  AddInstAndPush<SemIR::StringLiteral>(
-      context, node_id,
-      {.type_id = GetSingletonType(context, SemIR::StringType::TypeInstId),
-       .string_literal_id = context.tokens().GetStringLiteralValue(
-           context.parse_tree().node_token(node_id))});
+  auto str_literal_id =
+      MakeStringLiteral(context, node_id,
+                        context.tokens().GetStringLiteralValue(
+                            context.parse_tree().node_token(node_id)));
+  context.node_stack().Push(node_id, str_literal_id);
   return true;
 }
 
 auto HandleParseNode(Context& context, Parse::BoolTypeLiteralId node_id)
     -> bool {
-  auto fn_inst_id = LookupNameInCore(context, node_id, "Bool");
-  auto type_inst_id = PerformCall(context, node_id, fn_inst_id, {});
+  auto type_inst_id = MakeBoolTypeLiteral(context, node_id);
+  context.node_stack().Push(node_id, type_inst_id);
+  return true;
+}
+
+auto HandleParseNode(Context& context, Parse::CharTypeLiteralId node_id)
+    -> bool {
+  auto type_inst_id = MakeCharTypeLiteral(context, node_id);
   context.node_stack().Push(node_id, type_inst_id);
   return true;
 }
@@ -120,7 +93,7 @@ static auto HandleIntOrUnsignedIntTypeLiteral(Context& context,
                                               Parse::NodeId node_id,
                                               SemIR::IntKind int_kind,
                                               IntId size_id) -> bool {
-  if (!(context.ints().Get(size_id) & 3).isZero()) {
+  if (!(context.ints().Get(size_id) & 7).isZero()) {
     CARBON_DIAGNOSTIC(IntWidthNotMultipleOf8, Error,
                       "bit width of integer type literal must be a multiple of "
                       "8; use `Core.{0:Int|UInt}({1})` instead",
@@ -152,33 +125,55 @@ auto HandleParseNode(Context& context, Parse::UnsignedIntTypeLiteralId node_id)
 
 auto HandleParseNode(Context& context, Parse::FloatTypeLiteralId node_id)
     -> bool {
-  auto text =
-      context.tokens().GetTokenText(context.parse_tree().node_token(node_id));
-  if (text != "f64") {
-    return context.TODO(node_id, "Currently only f64 is allowed");
-  }
   auto tok_id = context.parse_tree().node_token(node_id);
   auto size_id = context.tokens().GetTypeLiteralSize(tok_id);
-  auto type_inst_id =
-      MakeFloatTypeLiteral(context, node_id, SemIR::FloatKind::None, size_id);
+  auto type_inst_id = MakeFloatTypeLiteral(context, node_id, size_id);
   context.node_stack().Push(node_id, type_inst_id);
   return true;
 }
 
 auto HandleParseNode(Context& context, Parse::StringTypeLiteralId node_id)
     -> bool {
-  context.node_stack().Push(node_id, SemIR::StringType::TypeInstId);
+  auto type_inst_id = MakeStringTypeLiteral(context, node_id);
+  context.node_stack().Push(node_id, type_inst_id);
   return true;
 }
 
 auto HandleParseNode(Context& context, Parse::TypeTypeLiteralId node_id)
     -> bool {
-  context.node_stack().Push(node_id, SemIR::TypeType::TypeInstId);
+  auto type_inst_id = MakeTypeTypeLiteral(context, node_id);
+  context.node_stack().Push(node_id, type_inst_id);
   return true;
 }
 
 auto HandleParseNode(Context& context, Parse::AutoTypeLiteralId node_id)
     -> bool {
+  // `auto` is currently only supported as the entire return type of a
+  // function, as in `fn F() -> auto`, or as the type in a primitive return
+  // form, as in `fn F() -> ref auto`. In those cases, `auto` is the only child
+  // of a `ReturnType` node or a primitive form node, so is immediately followed
+  // by it in postorder. There is always a following node, because the tree ends
+  // with `FileEnd`.
+  //
+  // `HandleReturnSpecifier` recognizes the `auto`, so the value we push here is
+  // just a placeholder. For a primitive form, the primitive form handler will
+  // use the placeholder as its type component.
+  //
+  // TODO: Using parse tree lookahead is a hack; stop doing this. Ideally we'd
+  // fix this as part of a change to accept and handle `auto` more broadly.
+  auto next_node_kind =
+      context.parse_tree().node_kind(Parse::NodeId(node_id.index + 1));
+  bool is_return_type = next_node_kind == Parse::NodeKind::ReturnType;
+  bool is_return_primitive_form =
+      (next_node_kind == Parse::NodeKind::RefPrimitiveForm ||
+       next_node_kind == Parse::NodeKind::ValPrimitiveForm ||
+       next_node_kind == Parse::NodeKind::VarPrimitiveForm) &&
+      context.parse_tree().node_kind(Parse::NodeId(node_id.index + 2)) ==
+          Parse::NodeKind::ReturnType;
+  if (is_return_type || is_return_primitive_form) {
+    context.node_stack().Push(node_id, SemIR::AutoType::TypeInstId);
+    return true;
+  }
   return context.TODO(node_id, "HandleAutoTypeLiteral");
 }
 

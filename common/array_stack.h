@@ -5,6 +5,9 @@
 #ifndef CARBON_COMMON_ARRAY_STACK_H_
 #define CARBON_COMMON_ARRAY_STACK_H_
 
+#include <cstdint>
+#include <utility>
+
 #include "common/check.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallVector.h"
@@ -82,7 +85,7 @@ class ArrayStack {
   // Adds multiple values to the top array on the stack.
   auto AppendToTop(llvm::ArrayRef<ValueT> values) -> void {
     CARBON_CHECK(!array_offsets_.empty(),
-                 "Must call PushArray before PushValues.");
+                 "Must call PushArray before AppendToTop.");
     llvm::append_range(values_, values);
   }
 

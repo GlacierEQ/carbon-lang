@@ -2,7 +2,7 @@
 // Exceptions. See /LICENSE for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
-// INCLUDE-FILE: toolchain/testing/testdata/min_prelude/int.carbon
+// INCLUDE-FILE: toolchain/testing/testdata/min_prelude/array.carbon
 //
 // AUTOUPDATE
 // TIP: To test this file alone, run:
@@ -41,9 +41,12 @@ let b: i32 = Mod(Sub(Negate(0x7FFF_FFFF), 1), 1);
 
 // -0x8000_0000 / -1 overflows, so -0x8000_0000 % -1 is disallowed, even though
 // its result is representable.
-// CHECK:STDERR: fail_overflow.carbon:[[@LINE+4]]:14: error: integer overflow in calculation `-2147483648 % -1` [CompileTimeIntegerOverflow]
-// CHECK:STDERR: let c: i32 = Mod(Sub(Negate(0x7FFF_FFFF), 1), Negate(1));
-// CHECK:STDERR:              ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// CHECK:STDERR:        ╭─┤ fail_overflow.carbon:[[@LINE+7]]:14
+// CHECK:STDERR: ->     │ let c: i32 = Mod(Sub(Negate(0x7FFF_FFFF), 1), Negate(1));
+// CHECK:STDERR:        ·              ━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// CHECK:STDERR:        ·                   ┗━━┫ error: integer overflow in calculation `-2147483648 % -1`
+// CHECK:STDERR:        ·                      ┃        [CompileTimeIntegerOverflow]
+// CHECK:STDERR:        ╰────
 // CHECK:STDERR:
 let c: i32 = Mod(Sub(Negate(0x7FFF_FFFF), 1), Negate(1));
 
@@ -55,39 +58,39 @@ fn Mod(a: i32, b: i32) -> i32 = "int.smod";
 
 // Remainder of division by zero is not defined.
 
-// CHECK:STDERR: fail_div_by_zero.carbon:[[@LINE+4]]:14: error: division by zero [CompileTimeDivisionByZero]
-// CHECK:STDERR: let a: i32 = Mod(1, 0);
-// CHECK:STDERR:              ^~~~~~~~~
+// CHECK:STDERR:        ╭─┤ fail_div_by_zero.carbon:[[@LINE+6]]:14
+// CHECK:STDERR: ->     │ let a: i32 = Mod(1, 0);
+// CHECK:STDERR:        ·              ━━━━┳━━━━
+// CHECK:STDERR:        ·                  ┗━━┫ error: division by zero [CompileTimeDivisionByZero]
+// CHECK:STDERR:        ╰────
 // CHECK:STDERR:
 let a: i32 = Mod(1, 0);
 
-// CHECK:STDERR: fail_div_by_zero.carbon:[[@LINE+4]]:14: error: division by zero [CompileTimeDivisionByZero]
-// CHECK:STDERR: let b: i32 = Mod(0, 0);
-// CHECK:STDERR:              ^~~~~~~~~
+// CHECK:STDERR:        ╭─┤ fail_div_by_zero.carbon:[[@LINE+6]]:14
+// CHECK:STDERR: ->     │ let b: i32 = Mod(0, 0);
+// CHECK:STDERR:        ·              ━━━━┳━━━━
+// CHECK:STDERR:        ·                  ┗━━┫ error: division by zero [CompileTimeDivisionByZero]
+// CHECK:STDERR:        ╰────
 // CHECK:STDERR:
 let b: i32 = Mod(0, 0);
 
-// CHECK:STDOUT: --- int_div.carbon
+// CHECK:STDOUT: --- int_div.carbon = $int_div
 // CHECK:STDOUT:
 // CHECK:STDOUT: constants {
+// CHECK:STDOUT:   type: type = facet_type <type> [concrete]
 // CHECK:STDOUT:   %int_32: Core.IntLiteral = int_value 32 [concrete]
 // CHECK:STDOUT:   %i32: type = class_type @Int, @Int(%int_32) [concrete]
 // CHECK:STDOUT:   %Mod.type: type = fn_type @Mod [concrete]
 // CHECK:STDOUT:   %Mod: %Mod.type = struct_value () [concrete]
 // CHECK:STDOUT: }
 // CHECK:STDOUT:
-// CHECK:STDOUT: imports {
-// CHECK:STDOUT: }
-// CHECK:STDOUT:
-// CHECK:STDOUT: fn @RuntimeCallIsValid(%a.param: %i32, %b.param: %i32) -> %i32 {
+// CHECK:STDOUT: fn @RuntimeCallIsValid(%a.param: %i32, %b.param: %i32) -> out %return.param: %i32 {
 // CHECK:STDOUT: !entry:
 // CHECK:STDOUT:   %Mod.ref: %Mod.type = name_ref Mod, file.%Mod.decl [concrete = constants.%Mod]
 // CHECK:STDOUT:   %a.ref: %i32 = name_ref a, %a
 // CHECK:STDOUT:   %b.ref: %i32 = name_ref b, %b
 // CHECK:STDOUT:   %Mod.call: init %i32 = call %Mod.ref(%a.ref, %b.ref)
-// CHECK:STDOUT:   %.loc11_19.1: %i32 = value_of_initializer %Mod.call
-// CHECK:STDOUT:   %.loc11_19.2: %i32 = converted %Mod.call, %.loc11_19.1
-// CHECK:STDOUT:   return %.loc11_19.2
+// CHECK:STDOUT:   return %Mod.call
 // CHECK:STDOUT: }
 // CHECK:STDOUT:
 // CHECK:STDOUT: fn @__global_init() {

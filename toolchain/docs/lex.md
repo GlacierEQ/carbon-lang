@@ -13,7 +13,6 @@ SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 -   [Overview](#overview)
 -   [Bracket matching](#bracket-matching)
 -   [Alternatives considered](#alternatives-considered)
-    -   [Bracket matching in parser](#bracket-matching-in-parser)
 
 <!-- tocstop -->
 
@@ -28,17 +27,11 @@ The lexer handles matching for `()`, `[]`, and `{}`. When a bracket lacks a
 match, it will insert a "recovery" token to produce a match. As a consequence,
 the lexer's output should always have matched brackets, even with invalid code.
 
-While bracket matching could use hints such as contextual clues from
-indentation, that is not yet implemented.
+Where the missing bracket belongs is decided by a search over candidate repairs,
+using indentation, structural facts about the language, and formatting
+conventions as evidence. See
+[mismatched bracket recovery](lex/mismatched_brackets.md).
 
 ## Alternatives considered
 
-### Bracket matching in parser
-
-Bracket matching could have also been implemented in the parser, with some
-awareness of parse state. However, that would shift some of the complexity of
-recovery in other error situations, such as where the parser searches for the
-next comma in a list. That needs to skip over bracketed ranges. We don't think
-the trade-offs would yield a net benefit, so any change in this direction would
-need to show concrete improvement, for example better diagnostics for common
-issues.
+-   [Bracket matching in parser](/proposals/p006716-move-toolchain-alternatives-to-proposals.md#bracket-matching-in-parser)

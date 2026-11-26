@@ -27,7 +27,9 @@ class FunctionContext {
   // be null (see members).
   explicit FunctionContext(
       FileContext& file_context, llvm::Function* function,
-      FileContext& specific_file_context, SemIR::SpecificId specific_id,
+      FileContext& specific_file_context,
+      SemIR::FunctionId specific_sem_ir_function_id,
+      SemIR::SpecificId specific_id,
       SpecificCoalescer::SpecificFunctionFingerprint* function_fingerprint,
       llvm::DISubprogram* di_subprogram, llvm::raw_ostream* vlog_stream);
 
@@ -62,6 +64,10 @@ class FunctionContext {
   struct TypeInFile {
     const SemIR::File* file;
     SemIR::TypeId type_id;
+
+    auto GetPointeeType() -> TypeInFile {
+      return {.file = file, .type_id = file->GetPointeeType(type_id)};
+    }
   };
 
   // A value representation in a particular file. By convention, this represents
@@ -76,16 +82,10 @@ class FunctionContext {
     }
   };
 
-  // Information about a function's return type in a particular file. By
-  // convention, this represents a value whose initializing representation has
-  // been added to the fingerprint but whose type has not.
-  struct ReturnTypeInfoInFile {
+  // An inst in a particular file.
+  struct InstInFile {
     const SemIR::File* file;
-    SemIR::ReturnTypeInfo info;
-
-    auto type() -> TypeInFile {
-      return {.file = file, .type_id = info.type_id};
-    }
+    SemIR::InstId inst_id;
   };
 
   // Returns a basic block corresponding to the start of the given semantics
@@ -109,8 +109,20 @@ class FunctionContext {
   auto GetBlockArg(SemIR::InstBlockId block_id, TypeInFile type)
       -> llvm::PHINode*;
 
+  // Returns whether the given instruction is treated as a constant in this
+  // function. For template-dependent instructions this requires looking in the
+  // specific, as we do not discover whether they are actually constant until
+  // instantiation.
+  auto IsConstant(SemIR::InstId) -> bool;
+
   // Returns a value for the given instruction.
-  auto GetValue(SemIR::InstId inst_id) -> llvm::Value*;
+  //
+  // If `require_value` is true, the instruction is required to have emitted a
+  // value or have a concrete constant in the current specific, and will CHECK
+  // if these conditions are not met. If `require_value` is false, `nullptr`
+  // will be returned instead if there is no value for the instruction.
+  auto GetValue(SemIR::InstId inst_id, bool require_value = true)
+      -> llvm::Value*;
 
   // Sets the value for the given instruction.
   auto SetLocal(SemIR::InstId inst_id, llvm::Value* value) -> void {
@@ -119,30 +131,20 @@ class FunctionContext {
                  sem_ir().insts().Get(inst_id));
   }
 
-  // Gets a callable's function.
-  auto GetFunction(SemIR::FunctionId function_id) -> llvm::Function* {
-    return file_context_->GetFunction(function_id);
-  }
-
-  // Gets or creates a callable's function.
-  auto GetOrCreateFunction(SemIR::FunctionId function_id,
-                           SemIR::SpecificId specific_id) -> llvm::Function* {
-    return file_context_->GetOrCreateFunction(function_id, specific_id);
-  }
-
-  // Builds LLVM function type information for the specified function.
-  auto BuildFunctionTypeInfo(const SemIR::Function& function,
-                             SemIR::SpecificId specific_id)
-      -> FileContext::FunctionTypeInfo {
-    return file_context_->BuildFunctionTypeInfo(function, specific_id);
-  }
-
   // Returns a lowered type for the given type_id in the given file. This adds
   // the specified type to the fingerprint.
   auto GetType(TypeInFile type) -> llvm::Type* {
     auto* llvm_type = GetFileContext(type.file).GetType(type.type_id);
     AddTypeToCurrentFingerprint(llvm_type);
     return llvm_type;
+  }
+
+  // Returns the alignment of the given type_id. This adds the alignment to the
+  // fingerprint.
+  auto GetAlignment(TypeInFile type) -> llvm::Align {
+    auto align = GetFileContext(type.file).GetAlignment(type.type_id);
+    AddIntToCurrentFingerprint(align.value());
+    return align;
   }
 
   // Returns the type of the given instruction in the current specific.
@@ -161,18 +163,14 @@ class FunctionContext {
   // kind of initializing representation to the fingerprint.
   auto GetInitRepr(TypeInFile type) -> SemIR::InitRepr;
 
-  // Returns the return type information for the given type. This adds the
-  // kind of initializing representation to the fingerprint.
-  auto GetReturnTypeInfo(TypeInFile type) -> ReturnTypeInfoInFile;
-
   // Returns a lowered value to use for a value of type `type`.
   auto GetTypeAsValue() -> llvm::Value* {
     return file_context_->GetTypeAsValue();
   }
 
-  // Returns a lowered value to use for a value of int literal type.
-  auto GetIntLiteralAsValue() -> llvm::Constant* {
-    return file_context_->GetIntLiteralAsValue();
+  // Returns a lowered value to use for a value of literal type.
+  auto GetLiteralAsValue() -> llvm::Constant* {
+    return file_context_->GetLiteralAsValue();
   }
 
   // Create a synthetic block that corresponds to no SemIR::InstBlockId. Such
@@ -188,18 +186,36 @@ class FunctionContext {
 
   // Creates an alloca instruction of the given type, adds it to the entry
   // block, and starts the lifetime of the corresponding storage.
-  auto CreateAlloca(llvm::Type* type, const llvm::Twine& name = llvm::Twine())
+  auto CreateAlloca(TypeInFile type, const llvm::Twine& name = llvm::Twine())
       -> llvm::AllocaInst*;
 
   // Returns the debug location to associate with the specified instruction.
   auto GetDebugLoc(SemIR::InstId inst_id) -> llvm::DebugLoc;
 
-  // After emitting an initializer `init_id`, finishes performing the
-  // initialization of `dest_id` from that initializer. This is a no-op if the
-  // initialization was performed in-place, and otherwise performs a store or a
-  // copy.
-  auto FinishInit(TypeInFile type, SemIR::InstId dest_id,
-                  SemIR::InstId source_id) -> void;
+  // Emits a load of an object representation of type `type`.
+  auto LoadObject(TypeInFile type, llvm::Value* addr, llvm::Twine name = "")
+      -> llvm::Value*;
+
+  // Emits a store of an object representation of type `type`.
+  auto StoreObject(TypeInFile type, llvm::Value* value, llvm::Value* addr)
+      -> void;
+
+  // Emits an object representation copy for type `type` from `source` to
+  // `dest`, which must be pointers to `type` objects.
+  auto CopyObject(TypeInFile type, llvm::Value* source, llvm::Value* dest)
+      -> void;
+
+  // Emits the instructions necessary to initialize the storage at `dest_id`
+  // from the repr-initializing expression `source_id`. This assumes the
+  // instructions for `source_id` have already been emitted, so it's a no-op if
+  // the initialization was performed in-place, and otherwise performs a store
+  // or a copy.
+  auto InitializeStorage(TypeInFile type, SemIR::InstId dest_id,
+                         SemIR::InstId source_id) -> void;
+
+  // Emits the instructions necessary to perform the initialization described by
+  // `init_id` in-place in its storage.
+  auto InitializeStorage(SemIR::InstId init_id) -> void;
 
   // When fingerprinting for a specific, adds the call, found in the function
   // body, to <function_id, specific_id>. `function_id` and `specific_id` are
@@ -220,6 +236,13 @@ class FunctionContext {
 
   // When fingerprinting for a specific, adds the type.
   auto AddTypeToCurrentFingerprint(llvm::Type* type) -> void;
+
+  // When fingerprinting for a specific of a template, adds the given
+  // instruction.
+  auto AddInstToCurrentFingerprint(SemIR::InstId inst_id) -> void;
+
+  // When fingerprinting for a specific, adds the global.
+  auto AddGlobalToCurrentFingerprint(llvm::Value* global) -> void;
 
   // Emits the final function fingerprints. Only called when function lowering
   // is complete.
@@ -253,6 +276,11 @@ class FunctionContext {
   auto specific_sem_ir() -> const SemIR::File& {
     return specific_file_context_->sem_ir();
   }
+
+  auto specific_sem_ir_function_id() -> SemIR::FunctionId {
+    return specific_sem_ir_function_id_;
+  }
+
   // The specific ID for the function that is being lowered. Note that this is
   // an ID from `specific_sem_ir()`, not from `sem_ir()`.
   auto specific_id() -> SemIR::SpecificId { return specific_id_; }
@@ -269,7 +297,7 @@ class FunctionContext {
   }
 
   auto GetVtable(SemIR::VtableId vtable_id, SemIR::SpecificId specific_id) const
-      -> llvm::GlobalVariable* {
+      -> llvm::Constant* {
     return file_context_->GetVtable(vtable_id, specific_id);
   }
 
@@ -284,11 +312,10 @@ class FunctionContext {
     // Sets the instruction we are currently emitting.
     auto SetCurrentInstId(SemIR::InstId inst_id) -> void { inst_id_ = inst_id; }
 
-   private:
     auto InsertHelper(llvm::Instruction* inst, const llvm::Twine& name,
-                      llvm::BasicBlock::iterator insert_pt) const
-        -> void override;
+                      llvm::BasicBlock::iterator insert_pt) const -> void;
 
+   private:
     // The instruction namer.
     const SemIR::InstNamer* inst_namer_;
 
@@ -308,9 +335,6 @@ class FunctionContext {
   auto CopyObject(TypeInFile type, SemIR::InstId source_id,
                   SemIR::InstId dest_id) -> void;
 
-  // When fingerprinting for a specific, adds the global.
-  auto AddGlobalToCurrentFingerprint(llvm::Value* global) -> void;
-
   // Context for lowering in the file that contains this function's
   // instructions.
   FileContext* file_context_;
@@ -323,6 +347,9 @@ class FunctionContext {
   // if we are lowering a specific that was generated for a generic function
   // defined in a different file.
   FileContext* specific_file_context_;
+
+  // The function id of the function we're lowering.
+  SemIR::FunctionId specific_sem_ir_function_id_;
 
   // The specific id, if the function is a specific.
   SemIR::SpecificId specific_id_;
@@ -360,13 +387,42 @@ class FunctionContext {
   Map<SemIR::InstId, llvm::Value*> locals_;
 };
 
-// Provides handlers for instructions that occur in a FunctionContext. Although
-// this is declared for all instructions, it should only be defined for
-// instructions which are non-constant and not always typed. See
-// `FunctionContext::LowerInst` for how this is used.
-#define CARBON_SEM_IR_INST_KIND(Name)                              \
-  auto HandleInst(FunctionContext& context, SemIR::InstId inst_id, \
-                  SemIR::Name inst) -> void;
+namespace Internal {
+// Determines whether InstT should have a `HandleInst` function.
+template <typename InstT>
+constexpr bool HasHandleInst =
+    // is_lowered() == false indicates lowering should never see this inst kind.
+    InstT::Kind.is_lowered() &&
+    // Constant instructions never need to be explicitly lowered.
+    InstT::Kind.constant_kind() != SemIR::InstConstantKind::Always &&
+    InstT::Kind.constant_kind() != SemIR::InstConstantKind::AlwaysUnique &&
+    // Instructions that always produce types don't need a `HandleInst` even if
+    // they're not constant, because `type` has an empty runtime representation
+    // and we assume that `InstIsType::Always` implies a lack of side effects.
+    InstT::Kind.is_type() != SemIR::InstIsType::Always;
+
+// Computes the function type to use for HandleInst for InstT.
+template <typename InstT>
+using FunctionTypeForHandleInst = std::conditional_t<
+    HasHandleInst<InstT>,
+    auto(FunctionContext& context, SemIR::InstId inst_id, InstT inst)->void,
+    auto()->void>;
+}  // namespace Internal
+
+// Explicitly delete the overload generated for non-lowered instructions.
+// These all produce the same signature, so we only need to delete it once.
+auto HandleInst() -> void = delete;
+
+// Provides handlers for instructions that occur in a FunctionContext. This
+// should be defined for instructions for which `Internal::HasHandleInst<InstT>`
+// is true. See `FunctionContext::LowerInst` for how this is used.
+//
+// The signature of an overload is:
+//
+//   auto HandleInst(FunctionContext& context, SemIR::InstId inst_id,
+//                   InstT inst) -> void;
+#define CARBON_SEM_IR_INST_KIND(Name) \
+  Internal::FunctionTypeForHandleInst<SemIR::Name> HandleInst;
 #include "toolchain/sem_ir/inst_kind.def"
 
 }  // namespace Carbon::Lower

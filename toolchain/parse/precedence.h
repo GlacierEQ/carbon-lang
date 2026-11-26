@@ -58,9 +58,17 @@ class PrecedenceGroup {
   // `impl` and `as`.
   static auto ForImplAs() -> PrecedenceGroup;
 
+  // Get the precedence level at which to parse the type expression between
+  // `require` and `impls`.
+  static auto ForRequireImpls() -> PrecedenceGroup;
+
   // Get the precedence level at which to parse expressions in requirements
-  // after `where` or `require`.
+  // after `where`, `require`, or `observe`.
   static auto ForRequirements() -> PrecedenceGroup;
+
+  // Get the precedence level for a pattern that is not nested within another
+  // (eg, tuple or struct) pattern.
+  static auto ForTopLevelPattern() -> PrecedenceGroup;
 
   // Look up the operator information of the given prefix operator token, or
   // return std::nullopt if the given token is not a prefix operator.
@@ -119,6 +127,8 @@ class PrecedenceGroup {
     LogicalOr,
     // Conditional.
     If,
+    // `ref`
+    Ref,
     // Assignment.
     Assignment,
     // Sentinel representing a context in which any operator can appear.
@@ -131,8 +141,7 @@ class PrecedenceGroup {
 
   // We rely on implicit conversions via `int8_t` for enumerators defined in the
   // implementation.
-  // NOLINTNEXTLINE(google-explicit-constructor)
-  PrecedenceGroup(int8_t level) : level_(level) {}
+  explicit(false) PrecedenceGroup(int8_t level) : level_(level) {}
 
   // The precedence level.
   int8_t level_;
@@ -175,6 +184,10 @@ inline auto PrecedenceGroup::ForImplAs() -> PrecedenceGroup {
 
 inline auto PrecedenceGroup::ForRequirements() -> PrecedenceGroup {
   return PrecedenceGroup(Where);
+}
+
+inline auto PrecedenceGroup::ForTopLevelPattern() -> PrecedenceGroup {
+  return PrecedenceGroup(Relational);
 }
 
 }  // namespace Carbon::Parse

@@ -2,16 +2,23 @@
 // Exceptions. See /LICENSE for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+// When adding a new ID type, consider adding utilities to aid debugging. See
+// the comment in `toolchain/sem_ir/dump.h` for details.
+
 #ifndef CARBON_TOOLCHAIN_SEM_IR_IDS_H_
 #define CARBON_TOOLCHAIN_SEM_IR_IDS_H_
 
+#include <array>
 #include <limits>
+#include <optional>
 
 #include "common/check.h"
 #include "common/ostream.h"
+#include "llvm/ADT/APFloat.h"
+#include "llvm/ADT/APInt.h"
 #include "toolchain/base/index_base.h"
 #include "toolchain/base/value_ids.h"
-#include "toolchain/diagnostics/diagnostic_emitter.h"
+#include "toolchain/diagnostics/emitter.h"
 #include "toolchain/parse/node_ids.h"
 
 namespace Carbon::SemIR {
@@ -30,12 +37,20 @@ struct InstId : public IdBase<InstId> {
   // because the name is currently being initialized.
   static const InstId InitTombstone;
 
+  // A placeholder used in the `ImplWitness` table of instructions for members
+  // of the impl. These are replaced as values are seen for the witness table in
+  // the impl declaration or definition. This is distinct from `None` for
+  // debugging purposes.
+  static const InstId ImplWitnessTablePlaceholder;
+
   using IdBase::IdBase;
 
   auto Print(llvm::raw_ostream& out) const -> void;
 };
 
-constexpr InstId InstId::InitTombstone = InstId(NoneIndex - 1);
+inline constexpr InstId InstId::InitTombstone = InstId(NoneIndex - 1);
+inline constexpr InstId InstId::ImplWitnessTablePlaceholder =
+    InstId(NoneIndex - 2);
 
 // An InstId whose value is a type. The fact it's a type must be validated
 // before construction, and this allows that validation to be represented in the
@@ -55,7 +70,8 @@ struct TypeInstId : public InstId {
       : InstId(id) {}
 };
 
-constexpr TypeInstId TypeInstId::None = TypeInstId::UnsafeMake(InstId::None);
+inline constexpr TypeInstId TypeInstId::None =
+    TypeInstId::UnsafeMake(InstId::None);
 
 // An InstId whose type is known to be T. The fact it's a type must be validated
 // before construction, and this allows that validation to be represented in the
@@ -64,7 +80,7 @@ constexpr TypeInstId TypeInstId::None = TypeInstId::UnsafeMake(InstId::None);
 // Unlike TypeInstId, this type can *not* be an operand in instructions, since
 // being a template prevents it from being used in non-generic contexts such as
 // switches.
-template <class T>
+template <typename T>
 struct KnownInstId : public InstId {
   static const KnownInstId None;
 
@@ -80,8 +96,8 @@ struct KnownInstId : public InstId {
       : InstId(id) {}
 };
 
-template <class T>
-constexpr KnownInstId<T> KnownInstId<T>::None =
+template <typename T>
+inline constexpr KnownInstId<T> KnownInstId<T>::None =
     KnownInstId<T>::UnsafeMake(InstId::None);
 
 // An ID of an instruction that is referenced absolutely by another instruction.
@@ -99,8 +115,7 @@ class AbsoluteInstId : public InstId {
 
   // Support implicit conversion from InstId so that InstId and AbsoluteInstId
   // have the same interface.
-  // NOLINTNEXTLINE(google-explicit-constructor)
-  constexpr AbsoluteInstId(InstId inst_id) : InstId(inst_id) {}
+  explicit(false) constexpr AbsoluteInstId(InstId inst_id) : InstId(inst_id) {}
 
   using InstId::InstId;
 };
@@ -123,8 +138,7 @@ class DestInstId : public InstId {
 
   // Support implicit conversion from InstId so that InstId and DestInstId
   // have the same interface.
-  // NOLINTNEXTLINE(google-explicit-constructor)
-  constexpr DestInstId(InstId inst_id) : InstId(inst_id) {}
+  explicit(false) constexpr DestInstId(InstId inst_id) : InstId(inst_id) {}
 
   using InstId::InstId;
 };
@@ -148,8 +162,7 @@ class MetaInstId : public InstId {
 
   // Support implicit conversion from InstId so that InstId and MetaInstId
   // have the same interface.
-  // NOLINTNEXTLINE(google-explicit-constructor)
-  constexpr MetaInstId(InstId inst_id) : InstId(inst_id) {}
+  explicit(false) constexpr MetaInstId(InstId inst_id) : InstId(inst_id) {}
 
   using InstId::InstId;
 };
@@ -166,6 +179,11 @@ class MetaInstId : public InstId {
 // constant instruction that defines the constant. Symbolic constants are an
 // index into a separate table of `SymbolicConstant`s maintained by the constant
 // value store.
+//
+// IdTags for ConstantIds are slightly complex, and you need to know if the
+// constant is concrete or symbolic to know its tag:
+// - Concrete ConstantIds use the tag of the store of InstIds.
+// - Symbolic ConstantIds use the tag of the store of internal SymbolicIds.
 struct ConstantId : public IdBase<ConstantId> {
   static constexpr llvm::StringLiteral Label = "constant";
 
@@ -244,7 +262,8 @@ struct ConstantId : public IdBase<ConstantId> {
   static constexpr int32_t FirstSymbolicId = NoneIndex - 2;
 };
 
-constexpr ConstantId ConstantId::NotConstant = ConstantId(NotConstantIndex);
+inline constexpr ConstantId ConstantId::NotConstant =
+    ConstantId(NotConstantIndex);
 
 // The ID of a `EntityName`.
 struct EntityNameId : public IdBase<EntityNameId> {
@@ -273,9 +292,23 @@ struct CallParamIndex : public IndexBase<CallParamIndex> {
   using IndexBase::IndexBase;
 };
 
-// The ID of a `Function`.
+// The ID of a C++ overload set.
+struct CppOverloadSetId : public IdBase<CppOverloadSetId> {
+  static constexpr llvm::StringLiteral Label = "cpp_overload_set";
+
+  using IdBase::IdBase;
+};
+
+// The ID of a function.
 struct FunctionId : public IdBase<FunctionId> {
   static constexpr llvm::StringLiteral Label = "function";
+
+  using IdBase::IdBase;
+};
+
+// The ID of a thunk info record.
+struct ThunkId : public IdBase<ThunkId> {
+  static constexpr llvm::StringLiteral Label = "thunk";
 
   using IdBase::IdBase;
 };
@@ -285,17 +318,19 @@ struct FunctionId : public IdBase<FunctionId> {
 struct CheckIRId : public IdBase<CheckIRId> {
   static constexpr llvm::StringLiteral Label = "check_ir";
 
-  // Used when referring to the imported C++.
-  static const CheckIRId Cpp;
-
   using IdBase::IdBase;
 };
-
-constexpr CheckIRId CheckIRId::Cpp = CheckIRId(NoneIndex - 1);
 
 // The ID of a `Class`.
 struct ClassId : public IdBase<ClassId> {
   static constexpr llvm::StringLiteral Label = "class";
+
+  using IdBase::IdBase;
+};
+
+// The ID of a `Field`.
+struct FieldId : public IdBase<FieldId> {
+  static constexpr llvm::StringLiteral Label = "field";
 
   using IdBase::IdBase;
 };
@@ -314,6 +349,13 @@ struct InterfaceId : public IdBase<InterfaceId> {
   using IdBase::IdBase;
 };
 
+// The ID of a `NamedConstraint`.
+struct NamedConstraintId : public IdBase<NamedConstraintId> {
+  static constexpr llvm::StringLiteral Label = "constraint";
+
+  using IdBase::IdBase;
+};
+
 // The ID of an `AssociatedConstant`.
 struct AssociatedConstantId : public IdBase<AssociatedConstantId> {
   static constexpr llvm::StringLiteral Label = "assoc_const";
@@ -321,19 +363,21 @@ struct AssociatedConstantId : public IdBase<AssociatedConstantId> {
   using IdBase::IdBase;
 };
 
-// The ID of a `FacetTypeInfo`.
-struct FacetTypeId : public IdBase<FacetTypeId> {
-  static constexpr llvm::StringLiteral Label = "facet_type";
+// The ID of a `DeclaredFacetType`.
+struct DeclaredFacetTypeId : public IdBase<DeclaredFacetTypeId> {
+  static constexpr llvm::StringLiteral Label = "declared_facet_type";
+  using DiagnosticType = Diagnostics::TypeInfo<std::string>;
+
+  // The canonical empty DeclaredFacetType, which is found in the `TypeType`
+  // instruction. Always the 0 index.
+  static const DeclaredFacetTypeId Empty;
 
   using IdBase::IdBase;
+  auto Print(llvm::raw_ostream& out) const -> void;
 };
 
-// The ID of an resolved facet type value.
-struct IdentifiedFacetTypeId : public IdBase<IdentifiedFacetTypeId> {
-  static constexpr llvm::StringLiteral Label = "identified_facet_type";
-
-  using IdBase::IdBase;
-};
+inline constexpr DeclaredFacetTypeId DeclaredFacetTypeId::Empty =
+    DeclaredFacetTypeId(0);
 
 // The ID of an `Impl`.
 struct ImplId : public IdBase<ImplId> {
@@ -417,20 +461,16 @@ struct GenericInstIndex : public IndexBase<GenericInstIndex> {
   static constexpr int32_t FirstDefinitionIndex = NoneIndex - 1;
 };
 
-constexpr GenericInstIndex GenericInstIndex::None =
+inline constexpr GenericInstIndex GenericInstIndex::None =
     GenericInstIndex::MakeNone();
-
-// The ID of an `ImportCpp`.
-struct ImportCppId : public IdBase<ImportCppId> {
-  static constexpr llvm::StringLiteral Label = "import_cpp";
-
-  using IdBase::IdBase;
-};
 
 // The ID of an `ImportIR` within the set of imported IRs, both direct and
 // indirect.
 struct ImportIRId : public IdBase<ImportIRId> {
-  static constexpr llvm::StringLiteral Label = "ir";
+  static constexpr llvm::StringLiteral Label = "import_ir";
+
+  // The ID of the local file.
+  static const ImportIRId Local;
 
   // The implicit `api` import, for an `impl` file. A null entry is added if
   // there is none, as in an `api`, in which case this ID should not show up in
@@ -442,10 +482,41 @@ struct ImportIRId : public IdBase<ImportIRId> {
   static const ImportIRId Cpp;
 
   using IdBase::IdBase;
+  auto Print(llvm::raw_ostream& out) const -> void;
 };
 
-constexpr ImportIRId ImportIRId::ApiForImpl = ImportIRId(0);
-constexpr ImportIRId ImportIRId::Cpp = ImportIRId(ApiForImpl.index + 1);
+inline constexpr ImportIRId ImportIRId::Local = ImportIRId(0);
+inline constexpr ImportIRId ImportIRId::ApiForImpl =
+    ImportIRId(Local.index + 1);
+inline constexpr ImportIRId ImportIRId::Cpp = ImportIRId(ApiForImpl.index + 1);
+
+// The ID of a `ClangDecl`.
+//
+// These IDs are importantly distinct from the `inst_id` associated with each
+// declaration. These form a dense range of IDs that is used to reference the
+// AST node pointers without storing those pointers directly into SemIR and
+// needing space to hold a full pointer. We can't avoid having these IDs without
+// embedding pointers directly into the storage of SemIR as part of an
+// instruction.
+struct ClangDeclId : public IdBase<ClangDeclId> {
+  static constexpr llvm::StringLiteral Label = "clang_decl";
+
+  using IdBase::IdBase;
+};
+
+// The ID of a `ClangDeclSignature`.
+struct ClangDeclSignatureId : public IdBase<ClangDeclSignatureId> {
+  static constexpr llvm::StringLiteral Label = "clang_decl_signature";
+
+  using IdBase::IdBase;
+};
+
+// The ID of a `ClangFunctionPointerTypeInfo`.
+struct ClangFunctionPointerTypeId : public IdBase<ClangFunctionPointerTypeId> {
+  static constexpr llvm::StringLiteral Label = "clang_function_pointer_type";
+
+  using IdBase::IdBase;
+};
 
 // A boolean value.
 struct BoolValue : public IdBase<BoolValue> {
@@ -459,7 +530,7 @@ struct BoolValue : public IdBase<BoolValue> {
   static constexpr auto From(bool b) -> BoolValue { return b ? True : False; }
 
   // Returns the `bool` corresponding to this `BoolValue`.
-  constexpr auto ToBool() -> bool {
+  constexpr auto ToBool() const -> bool {
     CARBON_CHECK(*this == False || *this == True, "Invalid bool value {0}",
                  index);
     return *this != False;
@@ -469,8 +540,8 @@ struct BoolValue : public IdBase<BoolValue> {
   auto Print(llvm::raw_ostream& out) const -> void;
 };
 
-constexpr BoolValue BoolValue::False = BoolValue(0);
-constexpr BoolValue BoolValue::True = BoolValue(1);
+inline constexpr BoolValue BoolValue::False = BoolValue(0);
+inline constexpr BoolValue BoolValue::True = BoolValue(1);
 
 // A character literal value as a unicode codepoint.
 struct CharId : public IdBase<CharId> {
@@ -479,6 +550,12 @@ struct CharId : public IdBase<CharId> {
 
   using IdBase::IdBase;
   auto Print(llvm::raw_ostream& out) const -> void;
+
+  // Returns the CharId corresponding to a particular Unicode code point,
+  // or std::nullopt if the value is not a valid Unicode code point. Assumes
+  // `code_point` is signed.
+  static auto ForCodePoint(const llvm::APInt& code_point)
+      -> std::optional<CharId>;
 };
 
 // An integer kind value -- either "signed" or "unsigned".
@@ -500,18 +577,54 @@ struct IntKind : public IdBase<IntKind> {
   auto Print(llvm::raw_ostream& out) const -> void;
 };
 
-constexpr IntKind IntKind::Unsigned = IntKind(0);
-constexpr IntKind IntKind::Signed = IntKind(1);
+inline constexpr IntKind IntKind::Unsigned = IntKind(0);
+inline constexpr IntKind IntKind::Signed = IntKind(1);
 
-// A float kind value.
+// A float kind value. This describes the semantics of the floating-point type.
+// This represents very similar information to the bit-width, but is more
+// precise. In particular, there is in general more than one floating-point type
+// with a given bit-width, and while only one such type can be named with the
+// `fN` notation, the others should still be modeled as `FloatType`s.
 struct FloatKind : public IdBase<FloatKind> {
   // Not used by `Print`, but for `IdKind`.
   static constexpr llvm::StringLiteral Label = "float_kind";
 
+  // An explicitly absent kind. Used when the kind has not been determined.
+  static const FloatKind None;
+
+  // Supported IEEE-754 interchange formats. These correspond to Carbon `fN`
+  // type literal syntax.
+  static const FloatKind Binary16;
+  static const FloatKind Binary32;
+  static const FloatKind Binary64;
+  static const FloatKind Binary128;
+  // Note, binary256 is not supported by LLVM and hence not by us.
+
+  // Other formats supported by LLVM. Support for these may be
+  // target-dependent.
+  // TODO: Add a mechanism to use these types from Carbon code.
+  static const FloatKind BFloat16;
+  static const FloatKind X87Float80;
+  static const FloatKind PPCFloat128;
+
   using IdBase::IdBase;
 
-  auto Print(llvm::raw_ostream& out) const -> void { out << "float"; }
+  auto Print(llvm::raw_ostream& out) const -> void;
+
+  // Query the LLVM semantics model associated with this kind of floating-point
+  // type. This kind must be concrete.
+  auto Semantics() const -> const llvm::fltSemantics&;
 };
+
+inline constexpr FloatKind FloatKind::None = FloatKind(NoneIndex);
+
+inline constexpr FloatKind FloatKind::Binary16 = FloatKind(0);
+inline constexpr FloatKind FloatKind::Binary32 = FloatKind(1);
+inline constexpr FloatKind FloatKind::Binary64 = FloatKind(2);
+inline constexpr FloatKind FloatKind::Binary128 = FloatKind(3);
+inline constexpr FloatKind FloatKind::BFloat16 = FloatKind(4);
+inline constexpr FloatKind FloatKind::X87Float80 = FloatKind(5);
+inline constexpr FloatKind FloatKind::PPCFloat128 = FloatKind(6);
 
 // An X-macro for special names. Uses should look like:
 //
@@ -525,10 +638,16 @@ struct FloatKind : public IdBase<FloatKind> {
   X(ChoiceDiscriminant)                                          \
   /* The name of the package `Core`. */                          \
   X(Core)                                                        \
-  /* The name of `destroy`. */                                   \
-  X(Destroy)                                                     \
+  /* The name of the package `Cpp`. */                           \
+  X(Cpp)                                                         \
+  /* The name of imported C++ destructors. */                    \
+  X(CppDestructor)                                               \
+  /* The name of imported C++ operator functions */              \
+  X(CppOperator)                                                 \
+  /* The name of the default package `Main`. */                  \
+  X(MainPackage)                                                 \
   /* The name of `package`. */                                   \
-  X(PackageNamespace)                                            \
+  X(PackageKeyword)                                              \
   /* The name of `.Self`. */                                     \
   X(PeriodSelf)                                                  \
   /* The name of the return slot in a function. */               \
@@ -595,16 +714,26 @@ struct NameId : public IdBase<NameId> {
 
 // Define the special `static const NameId` values.
 #define CARBON_SPECIAL_NAME_ID_FOR_DEF(Name) \
-  constexpr NameId NameId::Name =            \
+  inline constexpr NameId NameId::Name =     \
       NameId(NoneIndex - 1 - static_cast<int>(NameId::SpecialNameId::Name));
 CARBON_SPECIAL_NAME_ID(CARBON_SPECIAL_NAME_ID_FOR_DEF)
 #undef CARBON_SPECIAL_NAME_ID_FOR_DEF
 
 // Count non-index values, including `None` and special names.
 #define CARBON_SPECIAL_NAME_ID_FOR_COUNT(...) +1
-constexpr int NameId::NonIndexValueCount =
+inline constexpr int NameId::NonIndexValueCount =
     1 CARBON_SPECIAL_NAME_ID(CARBON_SPECIAL_NAME_ID_FOR_COUNT);
 #undef CARBON_SPECIAL_NAME_ID_FOR_COUNT
+
+// An X-macro for special name scopes. Uses should look like:
+//
+//   #define CARBON_SPECIAL_NAME_SCOPE_ID_FOR_XYZ(Name) ...
+//   CARBON_SPECIAL_NAME_SCOPE_ID(CARBON_SPECIAL_NAME_SCOPE_ID_FOR_XYZ)
+//   #undef CARBON_SPECIAL_NAME_SCOPE_ID_FOR_XYZ
+#define CARBON_SPECIAL_NAME_SCOPE_ID(X)                                \
+  /* A scope used by the toolchain to indicate it has access to all */ \
+  /* of a class' members. */                                           \
+  X(AllowHighestAccessLevel)
 
 // The ID of a `NameScope`.
 struct NameScopeId : public IdBase<NameScopeId> {
@@ -613,10 +742,34 @@ struct NameScopeId : public IdBase<NameScopeId> {
   // The package (or file) name scope, guaranteed to be the first added.
   static const NameScopeId Package;
 
+  // An enum of special name scopes.
+  enum class SpecialNameScopeId : uint8_t {
+#define CARBON_SPECIAL_NAME_SCOPE_ID_FOR_ENUM(Name) Name,
+    CARBON_SPECIAL_NAME_SCOPE_ID(CARBON_SPECIAL_NAME_SCOPE_ID_FOR_ENUM)
+#undef CARBON_SPECIAL_NAME_SCOPE_ID_FOR_ENUM
+  };
+
+  // For each SpecialNameScopeId, provide a matching `NameScopeId` instance for
+  // convenience.
+#define CARBON_SPECIAL_NAME_SCOPE_ID_FOR_DECL(Name) \
+  static const NameScopeId Name;
+  CARBON_SPECIAL_NAME_SCOPE_ID(CARBON_SPECIAL_NAME_SCOPE_ID_FOR_DECL)
+#undef CARBON_SPECIAL_NAME_SCOPE_ID_FOR_DECL
+
   using IdBase::IdBase;
 };
 
-constexpr NameScopeId NameScopeId::Package = NameScopeId(0);
+inline constexpr NameScopeId NameScopeId::Package = NameScopeId(0);
+
+// Define the special `static const NameScopeId` values.
+#define CARBON_SPECIAL_NAME_SCOPE_ID_FOR_DEF(Name) \
+  inline constexpr NameScopeId NameScopeId::Name = \
+      NameScopeId(NoneIndex - 1 -                  \
+                  static_cast<int>(NameScopeId::SpecialNameScopeId::Name));
+CARBON_SPECIAL_NAME_SCOPE_ID(CARBON_SPECIAL_NAME_SCOPE_ID_FOR_DEF)
+#undef CARBON_SPECIAL_NAME_SCOPE_ID_FOR_DEF
+
+#undef CARBON_SPECIAL_NAME_SCOPE_ID
 
 // The ID of an `InstId` block.
 struct InstBlockId : public IdBase<InstBlockId> {
@@ -626,12 +779,22 @@ struct InstBlockId : public IdBase<InstBlockId> {
   // the 0-index block.
   static const InstBlockId Empty;
 
-  // Exported instructions. Empty until the File is fully checked; intermediate
-  // state is in the Check::Context.
+  // Exported instructions.
+  //
+  // Empty until the File is fully checked; intermediate state is in the
+  // Check::Context.
   static const InstBlockId Exports;
 
-  // Instructions produced through import logic. Empty until the File is fully
-  // checked; intermediate state is in the Check::Context.
+  // Generated entities.
+  //
+  // Empty until the File is fully checked; intermediate state is in the
+  // Check::Context.
+  static const InstBlockId Generated;
+
+  // Instructions produced through import logic.
+  //
+  // Empty until the File is fully checked; intermediate state is in the
+  // Check::Context.
   static const InstBlockId Imports;
 
   // Global declaration initialization instructions. Empty if none are present.
@@ -639,18 +802,37 @@ struct InstBlockId : public IdBase<InstBlockId> {
   // be inserted into it.
   static const InstBlockId GlobalInit;
 
+  // Stores instructions defining global variables that might otherwise be
+  // defined in contexts where they won't be exported during lowering. This is
+  // useful, for example, when synthesizing function argument default values for
+  // export to C++.
+  static const InstBlockId ExtraGlobalVariables;
+
+  // A convenience list of reserved IDs.
+  static const std::array<InstBlockId, 6> ReservedIds;
+
   // An ID for unreachable code.
   static const InstBlockId Unreachable;
 
   using IdBase::IdBase;
+
+  // The instruction ID type that should be used to refer to elements of this
+  // block.
+  using InstIdT = InstId;
+
   auto Print(llvm::raw_ostream& out) const -> void;
 };
 
-constexpr InstBlockId InstBlockId::Empty = InstBlockId(0);
-constexpr InstBlockId InstBlockId::Exports = InstBlockId(1);
-constexpr InstBlockId InstBlockId::Imports = InstBlockId(2);
-constexpr InstBlockId InstBlockId::GlobalInit = InstBlockId(3);
-constexpr InstBlockId InstBlockId::Unreachable = InstBlockId(NoneIndex - 1);
+inline constexpr InstBlockId InstBlockId::Empty = InstBlockId(0);
+inline constexpr InstBlockId InstBlockId::Exports = InstBlockId(1);
+inline constexpr InstBlockId InstBlockId::Generated = InstBlockId(2);
+inline constexpr InstBlockId InstBlockId::Imports = InstBlockId(3);
+inline constexpr InstBlockId InstBlockId::GlobalInit = InstBlockId(4);
+inline constexpr InstBlockId InstBlockId::ExtraGlobalVariables = InstBlockId(5);
+inline constexpr InstBlockId InstBlockId::Unreachable =
+    InstBlockId(NoneIndex - 1);
+inline constexpr std::array<InstBlockId, 6> InstBlockId::ReservedIds = {
+    Empty, Exports, Generated, Imports, GlobalInit, ExtraGlobalVariables};
 
 // Contains either an `InstBlockId` value, an error value, or
 // `InstBlockId::None`.
@@ -659,8 +841,7 @@ constexpr InstBlockId InstBlockId::Unreachable = InstBlockId(NoneIndex - 1);
 // `InstBlockId` (unlike for the singleton error `InstId`).
 class InstBlockIdOrError {
  public:
-  // NOLINTNEXTLINE(google-explicit-constructor)
-  InstBlockIdOrError(InstBlockId inst_block_id)
+  explicit(false) InstBlockIdOrError(InstBlockId inst_block_id)
       : InstBlockIdOrError(inst_block_id, false) {}
 
   static auto MakeError() -> InstBlockIdOrError {
@@ -704,11 +885,12 @@ class AbsoluteInstBlockId : public InstBlockId {
  public:
   // Support implicit conversion from InstBlockId so that InstBlockId and
   // AbsoluteInstBlockId have the same interface.
-  // NOLINTNEXTLINE(google-explicit-constructor)
-  constexpr AbsoluteInstBlockId(InstBlockId inst_block_id)
+  explicit(false) constexpr AbsoluteInstBlockId(InstBlockId inst_block_id)
       : InstBlockId(inst_block_id) {}
 
   using InstBlockId::InstBlockId;
+
+  using InstIdT = AbsoluteInstId;
 };
 
 // An ID of an instruction block that is used as the declaration block within a
@@ -720,11 +902,27 @@ class DeclInstBlockId : public InstBlockId {
  public:
   // Support implicit conversion from InstBlockId so that InstBlockId and
   // DeclInstBlockId have the same interface.
-  // NOLINTNEXTLINE(google-explicit-constructor)
-  constexpr DeclInstBlockId(InstBlockId inst_block_id)
+  explicit(false) constexpr DeclInstBlockId(InstBlockId inst_block_id)
       : InstBlockId(inst_block_id) {}
 
   using InstBlockId::InstBlockId;
+};
+
+// An ID of an instruction block that is referenced as a meta-operand of an
+// action. This is analogous to a `MetaInstId`, but for an instructions block
+// instead of an instruction.
+class MetaInstBlockId : public InstBlockId {
+ public:
+  static constexpr llvm::StringLiteral Label = "meta_inst_block";
+
+  // Support implicit conversion from InstBlockId so that InstBlockId and
+  // MetaInstBlockId have the same interface.
+  explicit(false) constexpr MetaInstBlockId(InstBlockId inst_block_id)
+      : InstBlockId(inst_block_id) {}
+
+  using InstBlockId::InstBlockId;
+
+  using InstIdT = MetaInstId;
 };
 
 // An ID of an instruction block that is used as a label in a branch instruction
@@ -735,8 +933,8 @@ class LabelId : public InstBlockId {
  public:
   // Support implicit conversion from InstBlockId so that InstBlockId and
   // LabelId have the same interface.
-  // NOLINTNEXTLINE(google-explicit-constructor)
-  constexpr LabelId(InstBlockId inst_block_id) : InstBlockId(inst_block_id) {}
+  explicit(false) constexpr LabelId(InstBlockId inst_block_id)
+      : InstBlockId(inst_block_id) {}
 
   using InstBlockId::InstBlockId;
 };
@@ -759,9 +957,11 @@ struct StructTypeFieldsId : public IdBase<StructTypeFieldsId> {
   static const StructTypeFieldsId Empty;
 
   using IdBase::IdBase;
+  auto Print(llvm::raw_ostream& out) const -> void;
 };
 
-constexpr StructTypeFieldsId StructTypeFieldsId::Empty = StructTypeFieldsId(0);
+inline constexpr StructTypeFieldsId StructTypeFieldsId::Empty =
+    StructTypeFieldsId(0);
 
 // The ID of a `CustomLayout` block.
 struct CustomLayoutId : public IdBase<CustomLayoutId> {
@@ -779,9 +979,10 @@ struct CustomLayoutId : public IdBase<CustomLayoutId> {
   static constexpr int FirstFieldIndex = 2;
 
   using IdBase::IdBase;
+  auto Print(llvm::raw_ostream& out) const -> void;
 };
 
-constexpr CustomLayoutId CustomLayoutId::Empty = CustomLayoutId(0);
+inline constexpr CustomLayoutId CustomLayoutId::Empty = CustomLayoutId(0);
 
 // The ID of a type.
 struct TypeId : public IdBase<TypeId> {
@@ -812,9 +1013,17 @@ struct TypeId : public IdBase<TypeId> {
   auto Print(llvm::raw_ostream& out) const -> void;
 };
 
-// The ID of a `clang::SourceLocation`.
+// The ID of a range of C++ source, held as a `clang::SourceRange`.
 struct ClangSourceLocId : public IdBase<ClangSourceLocId> {
   static constexpr llvm::StringLiteral Label = "clang_source_loc";
+
+  using IdBase::IdBase;
+};
+
+// The ID of a `GeneratedFunction`.
+struct GeneratedFunctionId : public IdBase<GeneratedFunctionId> {
+  static constexpr llvm::StringLiteral Label =
+      "canonical_core_witness_function";
 
   using IdBase::IdBase;
 };
@@ -850,8 +1059,10 @@ struct LibraryNameId : public IdBase<LibraryNameId> {
   auto Print(llvm::raw_ostream& out) const -> void;
 };
 
-constexpr LibraryNameId LibraryNameId::Default = LibraryNameId(NoneIndex - 1);
-constexpr LibraryNameId LibraryNameId::Error = LibraryNameId(NoneIndex - 2);
+inline constexpr LibraryNameId LibraryNameId::Default =
+    LibraryNameId(NoneIndex - 1);
+inline constexpr LibraryNameId LibraryNameId::Error =
+    LibraryNameId(NoneIndex - 2);
 
 // The ID of an `ImportIRInst`.
 struct ImportIRInstId : public IdBase<ImportIRInstId> {
@@ -863,6 +1074,72 @@ struct ImportIRInstId : public IdBase<ImportIRInstId> {
 
   constexpr explicit ImportIRInstId(int32_t index) : IdBase(index) {
     CARBON_DCHECK(index < Max, "Index out of range: {0}", index);
+  }
+};
+
+// The ID of a `RequireImpls`.
+struct RequireImplsId : public IdBase<RequireImplsId> {
+  static constexpr llvm::StringLiteral Label = "require";
+
+  using IdBase::IdBase;
+};
+
+// The ID of a `RequireImplsId` block.
+struct RequireImplsBlockId : public IdBase<RequireImplsBlockId> {
+  static constexpr llvm::StringLiteral Label = "require_block";
+
+  // The canonical empty block, reused to avoid allocating empty vectors. Always
+  // the 0-index block.
+  static const RequireImplsBlockId Empty;
+
+  using IdBase::IdBase;
+  auto Print(llvm::raw_ostream& out) const -> void;
+};
+
+inline constexpr RequireImplsBlockId RequireImplsBlockId::Empty =
+    RequireImplsBlockId(0);
+
+// The ID of an `Observe`.
+struct ObserveId : public IdBase<ObserveId> {
+  static constexpr llvm::StringLiteral Label = "observe";
+
+  using IdBase::IdBase;
+};
+
+// The ID of a `ObserveId` block.
+struct ObserveBlockId : public IdBase<ObserveBlockId> {
+  static constexpr llvm::StringLiteral Label = "observe_block";
+
+  // The canonical empty block, reused to avoid allocating empty vectors. Always
+  // the 0-index block.
+  static const ObserveBlockId Empty;
+
+  using IdBase::IdBase;
+  auto Print(llvm::raw_ostream& out) const -> void;
+};
+
+inline constexpr ObserveBlockId ObserveBlockId::Empty = ObserveBlockId(0);
+
+// The ID of a bundle of arguments with an unspecified type.
+struct RawBundleId : public IdBase<RawBundleId> {
+  static constexpr llvm::StringLiteral Label = "bundle";
+
+  using IdBase::IdBase;
+};
+
+// The ID of a bundle of arguments with type `BundleT`.
+template <typename BundleT>
+struct BundleId : public IdBase<BundleId<BundleT>> {
+  static constexpr llvm::StringLiteral Label = "bundle";
+
+  using IdBase<BundleId<BundleT>>::IdBase;
+
+  explicit BundleId(RawBundleId raw_id)
+      : IdBase<BundleId<BundleT>>(raw_id.index) {}
+
+  // NOLINTNEXTLINE(google-explicit-constructor)
+  explicit(false) operator RawBundleId() const {
+    return RawBundleId(this->index);
   }
 };
 
@@ -897,19 +1174,17 @@ struct LocId : public IdBase<LocId> {
 
   using IdBase::IdBase;
 
-  // NOLINTNEXTLINE(google-explicit-constructor)
-  constexpr LocId(ImportIRInstId import_ir_inst_id)
+  explicit(false) constexpr LocId(ImportIRInstId import_ir_inst_id)
       : IdBase(import_ir_inst_id.has_value()
                    ? FirstImportIRInstId - import_ir_inst_id.index
                    : NoneIndex) {}
 
   explicit constexpr LocId(InstId inst_id) : IdBase(inst_id.index) {}
 
-  // NOLINTNEXTLINE(google-explicit-constructor)
-  constexpr LocId(Parse::NoneNodeId /*none*/) : IdBase(NoneIndex) {}
+  explicit(false) constexpr LocId(Parse::NoneNodeId /*none*/)
+      : IdBase(NoneIndex) {}
 
-  // NOLINTNEXTLINE(google-explicit-constructor)
-  constexpr LocId(Parse::NodeId node_id)
+  explicit(false) constexpr LocId(Parse::NodeId node_id)
       : IdBase(FirstNodeId - node_id.index) {}
 
   // Forms an equivalent LocId for a desugared location. Prefer calling
@@ -1000,12 +1275,18 @@ struct LocId : public IdBase<LocId> {
 // - In the case the specific instruction has no field in the same position, the
 //   `Any[...]` type will hold a default constructed `AnyRawId` with a `None`
 //   value.
-struct AnyRawId : public AnyIdBase {
+struct AnyRawId : public AnyIdBase, Printable<AnyRawId> {
   // For IdKind.
   static constexpr llvm::StringLiteral Label = "any_raw";
 
   constexpr explicit AnyRawId() : AnyIdBase(AnyIdBase::NoneIndex) {}
   constexpr explicit AnyRawId(int32_t id) : AnyIdBase(id) {}
+
+  auto Print(llvm::raw_ostream& out) const -> void;
+
+  friend auto operator==(AnyRawId lhs, AnyRawId rhs) -> bool {
+    return lhs.index == rhs.index;
+  }
 };
 
 }  // namespace Carbon::SemIR

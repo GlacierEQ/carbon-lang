@@ -72,8 +72,6 @@ language are well explained, justified, and reviewed by the community.
 
     -   Send the proposal as a broad RFC to the community.
 
-    -   Add the "proposal rfc" label for tracking.
-
 -   Contributors are encouraged to react with a _thumbs-up_ to proposal PRs if
     they are generally interested and supportive of the high-level direction
     based on title and summary. Similarly, other reactions are encouraged to
@@ -143,8 +141,6 @@ issues for longer discussion:
 
     -   Send the proposal as a broad RFC to the community.
 
-    -   Add the "proposal rfc" label for tracking.
-
 -   Address comments where you can and they make sense.
 
 -   If you don't see an obvious way to address comments, that's OK.
@@ -165,7 +161,6 @@ issues for longer discussion:
 -   When you both have
     [approval](/docs/project/code_review.md#approving-the-change) from the
     assigned lead and the last blocking issue is addressed, merge!
-
     -   If you end up making significant changes when incorporating resolved
         issues after the approval from the assigned lead, circle back for a
         fresh approval before merging, just like you would with code review.
@@ -173,7 +168,7 @@ issues for longer discussion:
 #### Community
 
 -   We use the
-    ["proposal rfc" label](https://github.com/carbon-language/carbon-lang/pulls?q=is%3Apr+is%3Aopen+label%3A%22proposal+rfc%22)
+    ["proposal" label on non-draft PRs](https://github.com/carbon-language/carbon-lang/pulls?q=is%3Apr+is%3Aopen+draft%3Afalse+label%3Aproposal)
     to track proposals that are in RFC.
 
     -   Anyone that is interested can participate once a proposal is ready for
@@ -201,7 +196,6 @@ issues for longer discussion:
 -   If there is an open question or a critical blocking issue that needs to get
     resolved, move it to its own issue that the PR depends on, and focus the
     discussion there.
-
     -   The issue should focus on surfacing the important aspects of the
         tradeoff represented by the issue or open question, not on advocacy.
 
@@ -276,8 +270,11 @@ edit both as necessary to ensure they give the best high-level understanding of
 the proposal possible.
 
 A proposal PR will include a "P-numbered" _proposal document_,
-`proposals/pNNNN.md`, where `NNNN` is the pull request number. This file should
-be based on the [proposal template file](/proposals/scripts/template.md).
+`proposals/p######-slug.md`, where `######` is the pull request number (padded
+to 6 digits) and `slug` is a robust
+["slug"-compatible](https://en.wikipedia.org/wiki/Clean_URL#Slug) version of the
+title. This file should be based on the
+[proposal template file](/proposals/scripts/template.md).
 
 When writing a proposal, try to keep it brief and focused to maximize the
 community's engagement in it. Beyond the above structure, try to use
@@ -314,9 +311,36 @@ The author of a proposal is not required to include changes to the design
 documentation as part of a proposal, and it may in some cases be preferable to
 decouple the proposal process from updating the design. When accepted, the
 proposal would then be implemented through a series of future PRs to the rest of
-the project, and the proposal document should describe what is being proposed in
-enough detail to validate that those future PRs properly implement the proposed
-direction.
+the project. If the proposal PR defers any documentation changes in this way,
+the proposal document should describe what is being proposed in enough detail to
+validate that those future PRs properly implement the proposed direction, and
+the proposal PR should add "TODO" comments in the places where significant
+future changes will be needed (including adding new placeholder documents if
+needed), with links back to the proposal document. These comments should be kept
+close to the passages that need to be changed. This is intended to ensure that
+readers of the design documentation know when what they're reading is out of
+date, and can easily find out what has changed. For example:
+
+```md
+> **TODO:** Document the redeclaration syntax `impl C.(as I)` adopted in
+> [#5366](/proposals/p005366-the-name-of-an-impl-in-class-scope.md).
+```
+
+See the `docs/design` changes in
+[#5606: Keep design documents current](https://github.com/carbon-language/carbon-lang/pull/5606)
+for additional examples of adding those comments. As with other parts of the
+proposal, these comments should be included in the initial PR, and updated as
+needed during the review.
+
+As an exception, proposals that will have a widespread, pervasive effect on the
+design documents (such as proposals to replace widely-used vocabulary) usually
+shouldn't make those changes as part of the proposal, so that changes during the
+review aren't an excessive burden on the proposal author. Such proposals usually
+shouldn't apply "TODO" comments either, because pervasive "TODO" comments are
+more likely to be disruptive than helpful to the reader. Instead, the proposal
+author should file a GitHub issue to track the need for documentation updates,
+and include a link to it in the proposal document, and then follow up with pull
+requests to make the changes after the proposal is approved by the leads.
 
 #### Open questions
 

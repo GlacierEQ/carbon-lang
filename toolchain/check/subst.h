@@ -29,6 +29,9 @@ class SubstInstCallbacks {
     FullySubstituted,
     // Attempt to substitute into the operands of the instruction.
     SubstOperands,
+    // Attempt to substitute into the operands of the instruction, but omit the
+    // instruction's `type_id` if it has one.
+    SubstOperandsSkipType,
     // Attempt to substitute again on the resulting instruction, acting like
     // recursion on the instruction itself.
     SubstAgain,
@@ -76,11 +79,23 @@ class SubstInstCallbacks {
     return orig_inst_id;
   }
 
+  // Rebuilds a specific given the original specific's ID and the new
+  // arguments. By default this just calls GetOrAdd to make the specific, but
+  // does not resolve the specific's decl block.
+  virtual auto RebuildSpecific(SemIR::SpecificId orig_specific_id,
+                               SemIR::InstBlockId args_id) -> SemIR::SpecificId;
+
   // Builds a new constant by evaluating `new_inst`, and returns its `InstId`.
   //
   // This can be used to implement `Rebuild` in straightforward cases.
   auto RebuildNewInst(SemIR::LocId loc_id, SemIR::Inst new_inst) const
       -> SemIR::InstId;
+
+  template <typename InstT>
+  auto RebuildNewInst(SemIR::LocId loc_id, InstT new_inst) const
+      -> SemIR::InstId {
+    return RebuildNewInst(loc_id, static_cast<SemIR::Inst>(new_inst));
+  }
 
  private:
   Context* context_;
@@ -96,7 +111,7 @@ auto SubstInst(Context& context, SemIR::TypeInstId inst_id,
 
 // A substitution that is being performed.
 struct Substitution {
-  // The index of a `BindSymbolicName` instruction that is being replaced.
+  // The index of a `SymbolicBinding` instruction that is being replaced.
   SemIR::CompileTimeBindIndex bind_id;
   // The replacement constant value to substitute.
   SemIR::ConstantId replacement_id;
@@ -104,7 +119,7 @@ struct Substitution {
 
 using Substitutions = llvm::ArrayRef<Substitution>;
 
-// Replaces the `BindSymbolicName` instruction `bind_id` with `replacement_id`
+// Replaces the `SymbolicBinding` instruction `bind_id` with `replacement_id`
 // throughout the constant `const_id`, and returns the substituted value.
 auto SubstConstant(Context& context, SemIR::LocId loc_id,
                    SemIR::ConstantId const_id, Substitutions substitutions)

@@ -8,6 +8,7 @@
 #include "toolchain/parse/context.h"
 #include "toolchain/parse/handle.h"
 #include "toolchain/parse/node_kind.h"
+#include "toolchain/parse/state.h"
 
 namespace Carbon::Parse {
 
@@ -46,9 +47,10 @@ static auto ApplyIntroducer(Context& context, Context::State state,
 namespace {
 // The kind of context in which a declaration appears.
 enum DeclContextKind : int8_t {
-  NonClassContext = 0,
+  RegularContext = 0,
   ClassContext = 1,
-  MaxDeclContextKind = ClassContext,
+  InterfaceContext = 2,
+  MaxDeclContextKind = InterfaceContext,
 };
 
 // The kind of declaration introduced by an introducer keyword.
@@ -70,6 +72,9 @@ static constexpr auto DeclIntroducers = [] {
   std::array<DeclIntroducerInfo, MaxDeclContextKind + 1> introducers[] = {
 #define CARBON_TOKEN(Name)                                \
   {{{.introducer_kind = DeclIntroducerKind::Unrecognized, \
+     .node_kind = NodeKind::InvalidParse,                 \
+     .state_kind = StateKind::Invalid},                   \
+    {.introducer_kind = DeclIntroducerKind::Unrecognized, \
      .node_kind = NodeKind::InvalidParse,                 \
      .state_kind = StateKind::Invalid},                   \
     {.introducer_kind = DeclIntroducerKind::Unrecognized, \
@@ -118,19 +123,38 @@ static constexpr auto DeclIntroducers = [] {
   set(Lex::TokenKind::Export, NodeKind::ExportIntroducer,
       StateKind::ExportName);
   // TODO: Treat `extend` as a declaration introducer.
+  set(Lex::TokenKind::Friend, NodeKind::FriendIntroducer,
+      StateKind::FriendDecl);
   set(Lex::TokenKind::Fn, NodeKind::FunctionIntroducer,
       StateKind::FunctionIntroducer);
   set(Lex::TokenKind::Impl, NodeKind::ImplIntroducer,
       StateKind::ImplAfterIntroducer);
   set(Lex::TokenKind::Interface, NodeKind::InterfaceIntroducer,
       StateKind::TypeAfterIntroducerAsInterface);
+  set(Lex::TokenKind::MatchFirst, NodeKind::MatchFirstIntroducer,
+      StateKind::MatchFirst);
   set(Lex::TokenKind::Namespace, NodeKind::NamespaceStart,
       StateKind::Namespace);
-  set(Lex::TokenKind::Let, NodeKind::LetIntroducer, StateKind::Let);
-  set_contextual(Lex::TokenKind::Var, NonClassContext,
+  set(Lex::TokenKind::Observe, NodeKind::ObserveIntroducer,
+      StateKind::ObserveAfterIntroducer);
+  set(Lex::TokenKind::Require, NodeKind::RequireIntroducer,
+      StateKind::RequireAfterIntroducer);
+  set_contextual(Lex::TokenKind::Let, RegularContext, NodeKind::LetIntroducer,
+                 StateKind::Let);
+  set_contextual(Lex::TokenKind::Let, ClassContext, NodeKind::LetIntroducer,
+                 StateKind::Let);
+  set_contextual(Lex::TokenKind::Let, InterfaceContext,
+                 NodeKind::AssociatedConstantIntroducer,
+                 StateKind::AssociatedConstant);
+  set_contextual(Lex::TokenKind::Var, RegularContext,
                  NodeKind::VariableIntroducer, StateKind::VarAsRegular);
-  set_contextual(Lex::TokenKind::Var, ClassContext, NodeKind::FieldIntroducer,
-                 StateKind::FieldDecl);
+  set_contextual(Lex::TokenKind::Var, ClassContext,
+                 NodeKind::VariableIntroducer, StateKind::VarAsRegular);
+  set(Lex::TokenKind::Where, NodeKind::WhereAssignmentIntroducer,
+      StateKind::WhereAssignment);
+
+  set(Lex::TokenKind::Inline, NodeKind::InlineIntroducer,
+      StateKind::InlineDeclAfterIntroducer);
 
   set_packaging(Lex::TokenKind::Package, NodeKind::PackageIntroducer,
                 StateKind::Package);
@@ -211,11 +235,14 @@ static auto ResolveAmbiguousTokenAsDeclaration(Context& context,
         case Lex::TokenKind::Extern:
         case Lex::TokenKind::Fn:
         case Lex::TokenKind::Import:
+        case Lex::TokenKind::Inline:
         case Lex::TokenKind::Interface:
         case Lex::TokenKind::Let:
         case Lex::TokenKind::Library:
         case Lex::TokenKind::Namespace:
+        case Lex::TokenKind::Require:
         case Lex::TokenKind::Var:
+        case Lex::TokenKind::Where:
 #define CARBON_PARSE_NODE_KIND(Name)
 #define CARBON_PARSE_NODE_KIND_TOKEN_MODIFIER(Name) case Lex::TokenKind::Name:
 #include "toolchain/parse/node_kind.def"
@@ -286,6 +313,11 @@ static auto HandleDecl(Context& context, DeclContextKind decl_context_kind)
     saw_modifier = true;
   }
   if (!TryHandleAsDecl(context, state, saw_modifier, decl_context_kind)) {
+    // TODO: A phase keyword written before the introducer, such as `generic
+    // let` or `template let` where `let` must come first, lands here as an
+    // unrecognized declaration. Detect a phase keyword followed by an
+    // introducer and diagnose the ordering specifically, recovering as if the
+    // introducer came first.
     HandleUnrecognizedDecl(context, state.subtree_start);
   }
 }
@@ -294,8 +326,12 @@ auto HandleDeclAsClass(Context& context) -> void {
   HandleDecl(context, ClassContext);
 }
 
-auto HandleDeclAsNonClass(Context& context) -> void {
-  HandleDecl(context, NonClassContext);
+auto HandleDeclAsInterface(Context& context) -> void {
+  HandleDecl(context, InterfaceContext);
+}
+
+auto HandleDeclAsRegular(Context& context) -> void {
+  HandleDecl(context, RegularContext);
 }
 
 static auto HandleDeclScopeLoop(Context& context, StateKind decl_state_kind)
@@ -315,8 +351,12 @@ auto HandleDeclScopeLoopAsClass(Context& context) -> void {
   HandleDeclScopeLoop(context, StateKind::DeclAsClass);
 }
 
-auto HandleDeclScopeLoopAsNonClass(Context& context) -> void {
-  HandleDeclScopeLoop(context, StateKind::DeclAsNonClass);
+auto HandleDeclScopeLoopAsInterface(Context& context) -> void {
+  HandleDeclScopeLoop(context, StateKind::DeclAsInterface);
+}
+
+auto HandleDeclScopeLoopAsRegular(Context& context) -> void {
+  HandleDeclScopeLoop(context, StateKind::DeclAsRegular);
 }
 
 }  // namespace Carbon::Parse

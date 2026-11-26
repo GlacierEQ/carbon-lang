@@ -8,7 +8,7 @@
 
 namespace Carbon::SemIR {
 
-CARBON_DEFINE_ENUM_CLASS_NAMES(InstKind) = {
+CARBON_DEFINE_ENUM_CLASS_NAMES(InstKind) {
 #define CARBON_SEM_IR_INST_KIND(Name) CARBON_ENUM_CLASS_NAME_STRING(Name)
 #include "toolchain/sem_ir/inst_kind.def"
 };
@@ -27,6 +27,14 @@ auto InstKind::has_type() const -> bool {
 #include "toolchain/sem_ir/inst_kind.def"
   };
   return Table[AsInt()];
+}
+
+auto InstKind::IsAllowedNodeKind(Parse::NodeKind node_kind) const -> bool {
+  const auto& def = definition_info(*this);
+  if (def.internal_allow_all_node_kinds) {
+    return true;
+  }
+  return llvm::is_contained(def.internal_allowed_node_kinds, node_kind);
 }
 
 }  // namespace Carbon::SemIR

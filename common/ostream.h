@@ -7,8 +7,10 @@
 
 // Libraries should include this header instead of raw_ostream.
 
+#include <compare>
 #include <concepts>
 #include <ostream>
+#include <string>
 #include <type_traits>
 
 #include "llvm/Support/Compiler.h"
@@ -17,17 +19,29 @@
 
 namespace Carbon {
 
-// CRTP base class for printable types. Children (DerivedT) must implement:
+// CRTP base class for printable types. Derived classes (DerivedT) must
+// implement:
 // - auto Print(llvm::raw_ostream& out) const -> void
 template <typename DerivedT>
 // NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 class Printable {
-  // Provides simple printing for debuggers.
-  LLVM_DUMP_METHOD auto Dump() const -> std::string {
-    std::string buffer;
-    llvm::raw_string_ostream stream(buffer);
-    static_cast<const DerivedT*>(this)->Print(stream);
-    return buffer;
+  // Comparisons of the base class itself, which is empty and so always compares
+  // equal, allowing derived classes to default their own comparison operators.
+  //
+  // These are templated so that they are only used when the types of the
+  // arguments are exactly `Printable`, rather than a derived class, and are
+  // hidden friends so that they aren't candidates for unrelated comparisons.
+  template <typename T>
+    requires std::same_as<T, Printable>
+  friend constexpr auto operator==(const T& /*lhs*/, const T& /*rhs*/) noexcept
+      -> bool {
+    return true;
+  }
+  template <typename T>
+    requires std::same_as<T, Printable>
+  friend constexpr auto operator<=>(const T& /*lhs*/, const T& /*rhs*/) noexcept
+      -> std::strong_ordering {
+    return std::strong_ordering::equal;
   }
 
   // Supports printing to llvm::raw_ostream.
@@ -109,7 +123,8 @@ namespace llvm {
 // locally instead.
 template <typename StreamT, typename ClassT>
   requires std::derived_from<std::decay_t<StreamT>, std::ostream> &&
-           (!std::same_as<std::decay_t<ClassT>, raw_ostream>)
+           (!std::same_as<std::decay_t<ClassT>, raw_ostream>) &&
+           requires(raw_ostream& os, const ClassT& value) { os << value; }
 auto operator<<(StreamT& standard_out, const ClassT& value) -> StreamT& {
   raw_os_ostream(standard_out) << value;
   return standard_out;

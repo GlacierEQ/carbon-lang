@@ -18,7 +18,8 @@ auto HandleRequirementBegin(Context& context) -> void {
       context.PositionKind(static_cast<Lookahead>(2)) ==
           Lex::TokenKind::Equal) {
     auto period = context.Consume();
-    context.AddNode(NodeKind::IdentifierNameNotBeforeParams, context.Consume(),
+    context.AddNode(NodeKind::IdentifierNameNotBeforeSignature,
+                    context.Consume(),
                     /*has_error=*/false);
     context.AddNode(NodeKind::DesignatorExpr, period, /*has_error=*/false);
     state.token = context.Consume();
@@ -55,7 +56,7 @@ auto HandleRequirementOperator(Context& context) -> void {
         CARBON_DIAGNOSTIC(
             ExpectedRequirementOperator, Error,
             "requirement should use `impls`, `=`, or `==` operator");
-        context.emitter().Emit(*context.position(),
+        context.emitter().Emit(context.PointAfterPreviousToken(),
                                ExpectedRequirementOperator);
       }
       context.ReturnErrorOnState();

@@ -46,45 +46,57 @@ TEST(SemIRTest, Yaml) {
 
   // Matches the ID of an instruction. Instruction counts may change as various
   // support changes, so this code is only doing loose structural checks.
-  auto inst_block_id = Yaml::Scalar(MatchesRegex(R"(inst_block(\d+|_empty))"));
-  auto inst_id = Yaml::Scalar(MatchesRegex(R"(inst\d+)"));
-  auto constant_id =
-      Yaml::Scalar(MatchesRegex(R"(concrete_constant\(inst(\w+|\+\d+)\))"));
-  auto inst_builtin = Yaml::Scalar(MatchesRegex(R"(inst\(\w+\))"));
+  auto inst_id = Yaml::Scalar(MatchesRegex(R"(inst\(\w+\)|inst[0-9A-F]+)"));
+  auto inst_block_id =
+      Yaml::Scalar(MatchesRegex(R"(inst_block([0-9A-F]+|_empty))"));
+  auto inst_block = Pair(inst_block_id, Yaml::Mapping(Each(Pair(_, inst_id))));
+  auto constant_id = Yaml::Scalar(
+      MatchesRegex(R"(concrete_constant\((inst\(\w+\)|inst[0-9A-F]+)\))"));
   auto type_id =
-      Yaml::Scalar(MatchesRegex(R"(type\((\w+|inst\(\w+\)|inst\d+)\))"));
+      Yaml::Scalar(MatchesRegex(R"(type\((\w+|inst\(\w+\)|inst[0-9A-F]+)\))"));
   auto type_builtin = Pair(type_id, Yaml::Mapping(_));
 
   auto file = Yaml::Mapping(ElementsAre(
-      Pair("import_irs", Yaml::Mapping(SizeIs(2))),
+      Pair("names", Yaml::Mapping(SizeIs(2))),
+      Pair("import_irs", Yaml::Mapping(SizeIs(3))),
       Pair("import_ir_insts", Yaml::Mapping(SizeIs(0))),
+      Pair("clang_decls", Yaml::Mapping(SizeIs(0))),
+      Pair("clang_decl_signatures", Yaml::Mapping(SizeIs(0))),
       Pair("name_scopes", Yaml::Mapping(SizeIs(1))),
       Pair("entity_names", Yaml::Mapping(SizeIs(1))),
       Pair("functions", Yaml::Mapping(SizeIs(1))),
       Pair("classes", Yaml::Mapping(SizeIs(0))),
+      Pair("interfaces", Yaml::Mapping(SizeIs(0))),
+      Pair("associated_constants", Yaml::Mapping(SizeIs(0))),
+      Pair("impls", Yaml::Mapping(SizeIs(0))),
       Pair("generics", Yaml::Mapping(SizeIs(0))),
       Pair("specifics", Yaml::Mapping(SizeIs(0))),
+      Pair("specific_interfaces", Yaml::Mapping(SizeIs(0))),
       Pair("struct_type_fields", Yaml::Mapping(SizeIs(1))),
       Pair("types", Yaml::Mapping(Each(type_builtin))),
-      Pair("insts", Yaml::Mapping(AllOf(
-                        Each(Key(inst_id)),
-                        // kind is required, other parts are optional.
-                        Each(Pair(_, Yaml::Mapping(Contains(Pair("kind", _))))),
-                        // A 0-arg instruction.
-                        Contains(Pair(_, Yaml::Mapping(ElementsAre(
-                                             Pair("kind", "Return"))))),
-                        // A 1-arg instruction.
-                        Contains(Pair(_, Yaml::Mapping(ElementsAre(
-                                             Pair("kind", "TupleType"),
-                                             Pair("arg0", inst_block_id),
-                                             Pair("type", "type(TypeType)"))))),
-                        // A 2-arg instruction.
-                        Contains(Pair(_, Yaml::Mapping(ElementsAre(
+      Pair("declared_facet_types", Yaml::Mapping(SizeIs(1))),
+      Pair("insts",
+           Yaml::Mapping(AllOf(
+               Each(Key(inst_id)),
+               // kind is required, other parts are optional.
+               Each(Pair(_, Yaml::Mapping(Contains(Pair("kind", _))))),
+               // A 0-arg instruction.
+               Contains(
+                   Pair(_, Yaml::Mapping(ElementsAre(Pair("kind", "Return"))))),
+               // A 1-arg instruction.
+               Contains(Pair(_, Yaml::Mapping(ElementsAre(
+                                    Pair("kind", "TupleType"),
+                                    Pair("arg0", inst_block_id),
+                                    Pair("type", "type(TypeType)"))))),
+               // A 2-arg instruction.
+               Contains(Pair(_, Yaml::Mapping(ElementsAre(
 
-                                             Pair("kind", "FunctionDecl"),
-                                             Pair("arg0", "function0"),
-                                             Pair("arg1", "inst_block_empty"),
-                                             Pair("type", type_id)))))))),
+                                    Pair("kind", "FunctionDecl"),
+                                    Pair("arg0", Yaml::Scalar(MatchesRegex(
+                                                     "function[0-9A-F]+"))),
+                                    Pair("arg1", "inst_block_empty"),
+                                    Pair("type", type_id)))))))),
+      Pair("bundles", Yaml::Mapping(IsEmpty())),
       Pair("constant_values",
            Yaml::Mapping(ElementsAre(
                Pair("values",
@@ -94,18 +106,29 @@ TEST(SemIRTest, Yaml) {
            Yaml::Mapping(ElementsAre(
                Pair("inst_block_empty", Yaml::Mapping(IsEmpty())),
                Pair("exports", Yaml::Mapping(Each(Pair(_, inst_id)))),
+               Pair("generated", Yaml::Mapping(IsEmpty())),
                Pair("imports", Yaml::Mapping(IsEmpty())),
                Pair("global_init", Yaml::Mapping(IsEmpty())),
-               Pair("inst_block4", Yaml::Mapping(Each(Pair(_, inst_id)))),
-               Pair("inst_block5", Yaml::Mapping(Each(Pair(_, inst_id)))),
-               Pair("inst_block6", Yaml::Mapping(Each(Pair(_, inst_id)))),
-               Pair("inst_block7", Yaml::Mapping(Each(Pair(_, inst_id)))),
-               Pair("inst_block8", Yaml::Mapping(Each(Pair(_, inst_id)))))))));
+               Pair("extra_global_variables", Yaml::Mapping(IsEmpty())),
+               // There are 5 non-reserved inst blocks.
+               inst_block, inst_block, inst_block, inst_block, inst_block))),
+      Pair("value_stores",
+           Yaml::Mapping(ElementsAre(
+               Pair("shared_values",
+                    Yaml::Mapping(ElementsAre(
+                        Pair("ints", Yaml::Mapping(SizeIs(0))),
+                        Pair("reals", Yaml::Mapping(SizeIs(0))),
+                        Pair("floats", Yaml::Mapping(SizeIs(0))),
+                        Pair("identifiers", Yaml::Mapping(SizeIs(2))),
+                        Pair("strings", Yaml::Mapping(SizeIs(0)))))))))));
 
   auto root = Yaml::Sequence(ElementsAre(Yaml::Mapping(
       ElementsAre(Pair("filename", "test.carbon"), Pair("sem_ir", file)))));
 
-  EXPECT_THAT(Yaml::Value::FromText(print_stream.TakeStr()), IsYaml(root));
+  std::string print_text = print_stream.TakeStr();
+  EXPECT_THAT(Yaml::Value::FromText(print_text), IsYaml(root))
+      << "Actual text:\n"
+      << print_text;
 }
 
 }  // namespace

@@ -12,7 +12,7 @@ SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 -   [Values, objects, and expressions](#values-objects-and-expressions)
     -   [Expression categories](#expression-categories)
-        -   [Value binding](#value-binding)
+        -   [Value acquisition](#value-acquisition)
         -   [Direct initialization](#direct-initialization)
         -   [Copy initialization](#copy-initialization)
         -   [Temporary materialization](#temporary-materialization)
@@ -20,6 +20,7 @@ SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
     -   [Local variables](#local-variables)
     -   [Consuming function parameters](#consuming-function-parameters)
 -   [Reference expressions](#reference-expressions)
+    -   [Entire reference expressions](#entire-reference-expressions)
     -   [Durable reference expressions](#durable-reference-expressions)
     -   [Ephemeral reference expressions](#ephemeral-reference-expressions)
 -   [Value expressions](#value-expressions)
@@ -31,6 +32,11 @@ SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
     -   [Function calls and returns](#function-calls-and-returns)
         -   [Deferred initialization from values and references](#deferred-initialization-from-values-and-references)
         -   [Declared `returned` variable](#declared-returned-variable)
+-   [Extended types](#extended-types)
+    -   [Initializing results](#initializing-results)
+    -   [Extended type conversions](#extended-type-conversions)
+        -   [Type conversions](#type-conversions)
+        -   [Category conversions](#category-conversions)
 -   [Pointers](#pointers)
     -   [Reference types](#reference-types)
     -   [Pointer syntax](#pointer-syntax)
@@ -64,24 +70,24 @@ itself.
 
 ### Expression categories
 
-There are three expression categories in Carbon:
+There are three primary expression categories in Carbon:
 
 -   [_Value expressions_](#value-expressions) produce abstract, read-only
     _values_ that cannot be modified or have their address taken.
 -   [_Reference expressions_](#reference-expressions) refer to _objects_ with
     _storage_ where a value may be read or written and the object's address can
     be taken.
--   [_Initializing expressions_](#initializing-expressions) require storage to
-    be provided implicitly when evaluating the expression. The expression then
-    initializes an object in that storage. These are used to model function
-    returns, which can construct the returned value directly in the caller's
-    storage.
+-   [_Initializing expressions_](#initializing-expressions) require a result
+    location to be provided implicitly when evaluating the expression. The
+    expression then initializes an object in that location. These are used to
+    model function returns, which can construct the returned value directly in
+    the caller's storage.
 
-Expressions in one category can be converted to any other category when needed.
-The primitive conversion steps used are:
+Expressions in one category can be implicitly converted to any other primary
+category when needed. The primitive conversion steps used are:
 
--   [_Value binding_](#value-binding) forms a value expression from the current
-    value of the object referenced by a reference expression.
+-   [_Value acquisition_](#value-acquisition) forms a value expression from the
+    current value of the object referenced by a reference expression.
 -   [_Direct initialization_](#direct-initialization) converts a value
     expression into an initializing expression.
 -   [_Copy initialization_](#copy-initialization) converts a reference
@@ -91,27 +97,51 @@ The primitive conversion steps used are:
 
 These conversion steps combine to provide the transitive conversion table:
 
-|               From: | value                     | reference | initializing       |
-| ------------------: | ------------------------- | --------- | ------------------ |
-|        to **value** | ==                        | bind      | materialize + bind |
-|    to **reference** | direct init + materialize | ==        | materialize        |
-| to **initializing** | direct init               | copy init | ==                 |
+|               From: | value                     | reference | initializing          |
+| ------------------: | ------------------------- | --------- | --------------------- |
+|        to **value** | ==                        | acquire   | materialize + acquire |
+|    to **reference** | direct init + materialize | ==        | materialize           |
+| to **initializing** | direct init               | copy init | ==                    |
 
-Reference expressions formed through temporary materialization are called
-[_ephemeral reference expressions_](#ephemeral-reference-expressions) and have
-restrictions on how they are used. In contrast, reference expressions that refer
-to declared storage are called
-[_durable reference expressions_](#durable-reference-expressions). Beyond the
-restrictions on what is valid, there is no distinction in their behavior or
-semantics.
+Reference expressions are divided into 2x2 sub-categories: they can be either
+[_ephemeral_](#ephemeral-reference-expressions) or
+[_durable_](#durable-reference-expressions), and either _entire_ or
+_non-entire_.
 
-#### Value binding
+Ephemeral reference expressions are formed through temporary materialization,
+and have restrictions on how they are used. In contrast, durable reference
+expressions refer to storage that outlives the expression, and typically has a
+declared name. Entire reference expressions can only refer to complete objects,
+whereas non-entire reference expressions can refer to both complete objects and
+sub-objects (such as class fields and base class sub-objects). As a consequence,
+only entire reference expressions can be destructively moved.
 
-We call forming a value expression from a reference expression _value binding_.
-This forms a value expression that will evaluate to the value of the object in
-the referenced storage of the reference expression. It may do this by eagerly
-reading that value into a machine register, lazily reading that value on-demand
-into a machine register, or in some other way modeling that abstract value.
+> **Future work:** This means that pointer-dereference expressions are
+> non-entire, but we will presumably want to be able to destructively move from
+> them. We need to figure out how to support that without violating the
+> invariant that a live object has live fields.
+
+Value acquisition and copy initialization can be applied to any reference
+expression, but materialization only produces ephemeral entire reference
+expressions. An entire reference expression can be implicitly converted to
+non-entire; this has no run-time effect because it merely discards static
+object-completeness information. Non-entire reference expressions can only be
+converted to entire reference expressions by round-tripping through
+copy-initialization and materialization. Non-durable-reference expressions
+cannot be implicitly converted to durable reference expressions at all.
+
+> **TODO:** Determine how these reference sub-categories relate to memory-safety
+> properties like uniqueness, and make sure their names are aligned with
+> memory-safety terminology.
+
+#### Value acquisition
+
+We call forming a value expression from a reference expression _value
+acquisition_. This forms a value expression that will evaluate to the value of
+the object in the referenced storage of the reference expression. It may do this
+by eagerly reading that value into a machine register, lazily reading that value
+on-demand into a machine register, or in some other way modeling that abstract
+value.
 
 See the [value expressions](#value-expressions) section for more details on the
 semantics of value expressions.
@@ -132,8 +162,8 @@ trivially and where this is implemented as a `memcpy` of their underlying bytes.
 #### Temporary materialization
 
 We use temporary materialization when we need to initialize an object by way of
-storage, but weren't provided dedicate storage and can simply bind the result to
-a value afterward.
+storage, but weren't provided dedicated storage and can simply acquire the
+result as a value afterward.
 
 > **Open question:** The lifetimes of temporaries is not yet specified.
 
@@ -156,9 +186,20 @@ fn Sum(x: i32, y: i32) -> i32 {
 Value bindings require the matched expression to be a _value expression_,
 converting it into one as necessary.
 
-A _variable pattern_ is introduced with the `var` keyword. It declares storage
-for a new object, and initializes it from the matched expression, which must be
-an initializing expression.
+A _variable pattern_ is introduced with the `var` keyword. The matched
+expression must be an ephemeral entire reference expression (which typically
+requires the matched expression to be materialized); the `var` pattern takes
+ownership of the newly-allocated temporary storage it refers to, which extends
+its lifetime to the end of the enclosing scope. The subpattern is then matched
+against a _durable_ entire reference expression to the object in that storage.
+
+> **Open question:** This implies that `var field: T = F().field;` doesn't
+> perform any copies or moves on `T`. This, in turn, implies that the storage
+> for `field` must be laid out as part of a complete `typeof(F())` object
+> layout, which is initialized by the call to `F()`. All other members of that
+> layout are immediately destroyed, and their storage is theoretically reusable
+> after that point, but it's unclear if this is the right default, or how to
+> enable user code to override that default when it's the wrong tradeoff.
 
 A _reference binding pattern_ is a binding pattern that is nested under a `var`
 pattern. It introduces a name called a _reference binding_ that is a
@@ -173,8 +214,10 @@ fn Example() {
   let x: i64 = 1;
 
   // `2` also starts as a value expression, but the variable pattern requires it
-  // to be converted to an initializing expression by using the value `2` to
-  // initialize the provided variable storage that `y` will refer to.
+  // to be converted to an ephemeral entire reference expression by using the
+  // value `2` to initialize temporary storage, which the variable pattern
+  // takes ownership of. The reference binding pattern is then bound to a
+  // durable reference to the newly-initialized object.
   var y: i64 = 2;
 
   // Allowed to take the address and mutate `y` as it is a durable reference
@@ -213,8 +256,10 @@ inner `var` pattern here:
 fn DestructuringExample() {
   // Both `1` and `2` start as value expressions. The `x` binding directly
   // matches `1`. For `2`, the variable pattern requires it to be converted to
-  // an initializing expression by using the value `2` to initialize the
-  // provided variable storage that `y` will refer to.
+  // an ephemeral entire reference expression by using the value `2` to
+  // initialize temporary storage, which the variable pattern takes ownership
+  // of. The reference binding `y` is then bound to a durable reference to the
+  // newly-initialized object.
   let (x: i64, var y: i64) = (1, 2);
 
   // Just like above, we can take the address and mutate `y`:
@@ -235,7 +280,7 @@ occur, which will typically be marked by an open brace (`{`) and close brace
 
 ### Consuming function parameters
 
-Just as part of a `let` binding can use a `var` prefix to become a variable
+Just as part of a `let` declaration can use a `var` prefix to become a variable
 pattern and bind names that will form reference expressions to the variable's
 storage, so can function parameters:
 
@@ -249,9 +294,9 @@ This allows us to model an important special case of function inputs -- those
 that are _consumed_ by the function, either through local processing or being
 moved into some persistent storage. Marking these in the pattern and thus
 signature of the function changes the expression category required for arguments
-in the caller. These arguments are required to be _initializing expressions_,
-potentially being converted into such an expression if necessary, that directly
-initialize storage dedicated-to and owned-by the function parameter.
+in the caller. These arguments are required to be _ephemeral entire reference
+expressions_, potentially being converted into such an expression if necessary,
+whose storage will be dedicated-to and owned-by the function parameter.
 
 This pattern serves the same purpose as C++'s pass-by-value when used with types
 that have non-trivial resources attached to pass ownership into the function and
@@ -263,14 +308,60 @@ makes this a use case that requires a special marking on the declaration.
 _Reference expressions_ refer to _objects_ with _storage_ where a value may be
 read or written and the object's address can be taken.
 
-Calling a [method](/docs/design/classes.md#methods) on a reference expression
-where the method's `self` parameter has an `addr` specifier can always
-implicitly take the address of the referred-to object. This address is passed as
-a [pointer](#pointers) to the `self` parameter for such methods.
+Reference expressions can be either _durable_ or _ephemeral_. These refine the
+_lifetime_ of the underlying storage and provide safety restrictions reflecting
+that lifetime. Reference expressions can also be either _entire_ or
+_non-entire_, depending on whether the referenced object is known to be complete
+(rather than a sub-object of another object).
 
-There are two sub-categories of reference expressions: _durable_ and
-_ephemeral_. These refine the _lifetime_ of the underlying storage and provide
-safety restrictions reflecting that lifetime.
+### Entire reference expressions
+
+An _entire reference expression_ is one that is statically known to refer to a
+complete object. Other references are _non-entire_. Durable and ephemeral
+reference expressions can both be either entire or non-entire (although
+non-entire ephemeral references are rare). Unless otherwise specified, an
+expression or operation that produces a reference produces a non-entire
+reference.
+
+Note that a non-entire reference expression still _might_ refer to a complete
+object; the language rules just don't _guarantee_ that is does. As a result, an
+entire reference can be implicitly converted to a non-entire reference (with the
+same durability), because this merely discards the knowledge that the object is
+complete. By the same token, there is no context that requires a non-entire
+reference; only contexts that accept both, that accept only entire references,
+or that don't accept references at all.
+
+Currently, the only context that requires an entire reference is the scrutinee
+of a `var` pattern, which is required to be an entire ephemeral reference (and
+is [converted](#category-conversions) to that category if necessary).
+
+> **Note:** This extends the lifetime of the reference, so it must be possible
+> to determine _which_ temporary an ephemeral entire reference refers to, so
+> that the implementation knows which lifetime to extend. Under the current
+> language rules, this can be done statically.
+
+> **Open question:** Should we extend the language in ways that would force that
+> determination to be dynamic? For example, should we allow
+> `if c then r1 else r2` to be an entire ephemeral reference expression if `r1`
+> and `r2` are? As a more extreme example, should we support functions that take
+> and return entire ephemeral references?
+
+There are several kinds of expressions that produce entire references. For
+example:
+
+-   The name of an object introduced with a
+    [variable binding pattern](pattern_matching.md#name-binding-patterns) (in
+    other words, a name that was declared with `var <name> : <type>`) is a
+    durable entire reference.
+-   a member access expression `x.member` or `x.(member)` is an entire reference
+    if `x` is an initializing or entire ephemeral reference expression with a
+    struct or tuple type.
+-   The result of materialization is an entire ephemeral reference.
+-   When a [tuple pattern](pattern_matching.md#tuple-patterns) or
+    [struct pattern](pattern_matching.md#struct-patterns) is matched with an
+    ephemeral entire reference scrutinee, that scrutinee is destructured into
+    ephemeral entire references to its elements, which are then matched with the
+    corresponding subpatterns.
 
 ### Durable reference expressions
 
@@ -278,7 +369,8 @@ _Durable reference expressions_ are those where the object's storage outlives
 the full expression and the address could be meaningfully propagated out of it
 as well.
 
-There are two contexts that require a durable reference expression in Carbon:
+There are several contexts where durable reference expressions are required. For
+example:
 
 -   [Assignment statements](/docs/design/assignment.md) require the
     left-hand-side of the `=` to be a durable reference. This stronger
@@ -286,9 +378,14 @@ There are two contexts that require a durable reference expression in Carbon:
     the `Carbon.Assign.Op` interface method.
 -   [Address-of expressions](#pointer-syntax) require their operand to be a
     durable reference and compute the address of the referenced object.
+-   [`ref` binding patterns](pattern_matching.md#name-binding-patterns) require
+    their scrutinee to be a durable reference.
+-   If a function's [extended return type](#function-calls-and-returns) contains
+    `ref` tags, `return` statements require the corresponding parts of the
+    operand to be durable reference expressions.
 
-There are several kinds of expressions that produce durable references in
-Carbon:
+There are also several kinds of expressions that produce durable references. For
+example:
 
 -   Names of objects introduced with a
     [reference binding](#binding-patterns-and-local-variables-with-let-and-var):
@@ -299,6 +396,8 @@ Carbon:
 -   [Indexing](/docs/design/expressions/indexing.md) into a type similar to
     C++'s `std::span` that implements `IndirectIndexWith`, or indexing into any
     type with a durable reference expression such as `local_array[i]`.
+-   Calls to functions whose
+    [extended return types](#function-calls-and-returns) contain `ref`.
 
 Durable reference expressions can only be produced _directly_ by one of these
 expressions. They are never produced by converting one of the other expression
@@ -309,22 +408,34 @@ categories into a reference expression.
 We call the reference expressions formed through
 [temporary materialization](#temporary-materialization) _ephemeral reference
 expressions_. They still refer to an object with storage, but it may be storage
-that will not outlive the full expression. Because the storage is only
-temporary, we impose restrictions on where these reference expressions can be
-used: their address can only be taken implicitly as part of a method call whose
-`self` parameter is marked with the `addr` specifier.
+that will not outlive the full expression, and so it can't be used where a
+durable reference is expected.
 
-**Future work:** The current design allows directly requiring an ephemeral
-reference for `addr`-methods because this replicates the flexibility in C++ --
-very few C++ methods are L-value-ref-qualified which would have a similar effect
-to `addr`-methods requiring a durable reference expression. This is leveraged
-frequently in C++ for builder APIs and other patterns. However, Carbon provides
-more tools in this space than C++ already, and so it may be worth evaluating
-whether we can switch `addr`-methods to the same restrictions as assignment and
-`&`. Temporaries would never have their address escaped (in a safe way) in that
-world and there would be fewer different kinds of entities. But this is reserved
-for future work as we should be very careful about the expressivity hit being
-tolerable both for native-Carbon API design and for migrated C++ code.
+> **Future work:** The current design does not support mutating ephemeral
+> references (or initializing expressions): assigning to an ephemeral reference
+> is disallowed directly, and invoking mutating methods is disallowed because
+> the `ref self` parameter can only bind to a durable reference. In C++ it's
+> unusual but not rare to intentionally mutate a temporary, such as in a
+> builder-style method chain (for example `MakeFoo().SetBar().AddBaz()`), so
+> Carbon will need to provide some interop and migration target for that kind of
+> code.
+
+There is one context that requires an ephemeral reference expression in Carbon:
+the scrutinee of a
+[`var` pattern](#binding-patterns-and-local-variables-with-let-and-var) (which
+also requires the reference to be entire).
+
+There are only a few ways to produce an ephemeral reference expression. Most
+notably:
+
+-   The result of materialization is an entire ephemeral reference.
+-   A member access expression `x.member` or `x.(member)` is an ephemeral
+    reference if `x` is an initializing or ephemeral reference.
+-   When a [tuple pattern](pattern_matching.md#tuple-patterns) or
+    [struct pattern](pattern_matching.md#struct-patterns) is matched with an
+    initializing or ephemeral reference scrutinee, that scrutinee is
+    destructured into ephemeral references to its elements, which are then
+    matched with the corresponding subpatterns.
 
 ## Value expressions
 
@@ -343,11 +454,11 @@ enable generic code that needs a single type model that will have consistently
 good performance.
 
 When forming a value expression from a reference expression, Carbon
-[binds](#value-binding) the referenced object to that value expression. This
-allows immediately reading from the object's storage into a machine register or
-a copy if desired, but does not require that. The read of the underlying object
-can also be deferred until the value expression itself is used. Once an object
-is bound to a value expression in this way, any mutation to the object or its
+[acquires](#value-acquisition) the value of the referenced object. This allows
+immediately reading from the object's storage into a machine register or a copy
+if desired, but does not require that. The read of the underlying object can
+also be deferred until the value expression itself is used. Once an object is
+bound to a value expression in this way, any mutation to the object or its
 storage ends the lifetime of the value binding, and makes any use of the value
 expression an error.
 
@@ -472,8 +583,8 @@ to the operation in question. For example:
 
 ```carbon
 class S {
-  fn ValueMemberFunction[self: Self]();
-  fn AddrMemberFunction[addr self: const Self*]();
+  fn ValueMemberFunction(self);
+  fn RefMemberFunction(ref self: const Self);
 }
 
 fn F(s_value: S) {
@@ -481,18 +592,19 @@ fn F(s_value: S) {
   s_value.ValueMemberFunction();
 
   // This requires an unsafe marker in the syntax.
-  s_value.unsafe AddrMemberFunction();
+  s_value.unsafe RefMemberFunction();
 }
 ```
 
 The specific tradeoff here is covered in a proposal
-[alternative](/proposals/p2006.md#value-expression-escape-hatches).
+[alternative](/proposals/p002006-values-variables-pointers-and-references.md#value-expression-escape-hatches).
 
 ## Initializing expressions
 
 Storage in Carbon is initialized using _initializing expressions_. Their
-evaluation produces an initialized object in the storage, although that object
-may still be _unformed_.
+evaluation takes a _result location_ as an implicit input, and produces an
+initialized object at that location, although that object may still be
+_unformed_.
 
 **Future work:** More details on initialization and unformed objects should be
 added to the design from the proposal
@@ -510,29 +622,37 @@ the provided storage.
 **Future work:** The design should be expanded to fully cover how copying is
 managed and linked to from here.
 
-The first place where an initializing expression is _required_ is to satisfy
-[_variable patterns_](#binding-patterns-and-local-variables-with-let-and-var).
-These require the expression they match to be an initializing expression for the
-storage they create. The simplest example is the expression after the `=` in a
-local `var` declaration.
+There are no syntactic contexts in Carbon that always require an initializing
+expression, and no expression syntax that always produces an initializing
+expression. By default, function call expressions are initializing expressions,
+and correspondingly the operand of `return` is required to be an initializing
+expression, but this default can be overridden by the
+[function signature](#function-calls-and-returns).
 
-The next place where a Carbon expression requires an initializing expression is
-the expression operand to `return` statements. We expand more completely on how
-return statements interact with expressions, values, objects, and storage
-[below](#function-calls-and-returns).
-
-The last path that requires forming an initializing expression in Carbon is when
-attempting to convert a non-reference expression into an ephemeral reference
-expression: the expression is first converted to an initializing expression if
-necessary, and then temporary storage is materialized to act as its output, and
-as the referent of the resulting ephemeral reference expression.
+Initializing expressions can also be created implicitly, when attempting to
+convert an expression into an ephemeral entire reference expression
+(particularly to match a `var` pattern): the expression is first converted to an
+initializing expression if necessary, and then temporary storage is materialized
+to act as its output, and as the referent of the resulting ephemeral reference
+expression.
 
 ### Function calls and returns
 
-Function calls in Carbon are modeled directly as initializing expressions --
-they require storage as an input and when evaluated cause that storage to be
-initialized with an object. This means that when a function call is used to
-initialize some variable pattern as here:
+The [result](#extended-types) of a function call can have an almost arbitrary
+extended type. The return clause of a function signature consists of `->`
+followed by an _extended return type_, an expression-like syntax that specifies
+not only the type component but also the extended type of the function call's
+result. `return` expressions in the function body are expected to have that
+extended type, and are converted to it if necessary. When a function is declared
+without a return clause, it behaves from the caller's point of view as if the
+return clause were `-> ()`, but `return` statements in the function body don't
+take operands (and can be omitted at the end of the function).
+
+In the common case, the extended return type is a type expression, in which case
+calls are modeled directly as initializing expressions -- they require storage
+as an input and when evaluated cause that storage to be initialized with an
+object. This means that when a function call is used to initialize some variable
+pattern as here:
 
 ```carbon
 fn CreateMyObject() -> MyType {
@@ -545,26 +665,82 @@ var x: MyType = CreateMyObject();
 The `<return-expression>` in the `return` statement actually initializes the
 storage provided for `x`. There is no "copy" or other step.
 
-> **Future work:** Extend this to also apply when a variable pattern is
-> initialized from a tuple/struct literal, or a tuple/struct pattern with
-> variable subpatterns is initialized from a single function call.
+In the body of such a function, all `return` statement expressions are required
+to be initializing expressions and in fact initialize the storage provided to
+the function's call expression. This in turn causes the property to hold
+_transitively_ across an arbitrary number of function calls and returns. The
+storage is forwarded at each stage and initialized exactly once.
 
-All `return` statement expressions are required to be initializing expressions
-and in fact initialize the storage provided to the function's call expression.
-This in turn causes the property to hold _transitively_ across an arbitrary
-number of function calls and returns. The storage is forwarded at each stage and
-initialized exactly once.
+More generally, the syntax and semantics of an extended return type are as
+follows:
 
-Note that functions without a specified return type work exactly the same as
-functions with a `()` return type for the purpose of expression categories.
+-   _return-clause_ ::= `->` _extended-return-type_
+-   _extended-return-type_ ::= _nesting-extended-return-type_ |
+    _auto-extended-return-type_
+-   _nesting-extended-return-type_ ::= _expression-extended-return-type_ |
+    _proper-extended-return-type_
+
+Extended return types can usually be nested, but syntaxes involving `auto` can
+only occur at top level. We further divide nesting extended return types into
+expressions and "proper" extended return types, but this is just a technical
+means of avoiding formal ambiguity in the grammar; it has no greater
+significance.
+
+-   _category-tag_ ::= `val` | `ref` | `var`
+
+These tags are used to specify "value", "non-entire durable reference", or
+"initializing" expression category (respectively). Note that there is no way to
+express an entire or ephemeral reference category in an extended return type.
+
+-   _auto-extended-return-type_ ::= _category-tag_? `auto`
+
+This denotes a primitive extended type with runtime phase and a deduced type
+component. The category is determined by _category-tag_ if present, or
+"initializing" otherwise.
+
+-   _proper-extended-return-type_ ::= _category-tag_ _expression_
+
+This denotes a primitive extended type with runtime phase, category
+_category-tag_, and type "_expression_ `as type`".
+
+-   _expression-extended-return-type_ ::= _expression_
+
+An expression with no _category-tag_ is equivalent to "`var` _expression_".
+
+-   _proper-extended-return-type_ ::= `(` [_expression-extended-return-type_
+    `,`]\* _proper-extended-return-type_ [`,` _nesting-extended-return-type_]\*
+    `,`? `)`
+
+A tuple literal of extended return types denotes a tuple extended type whose
+sub-extended-types are specified by the comma-separated elements. To avoid
+formal ambiguity, this grammar rule requires at least one of the
+sub-extended-types to be proper.
+
+-   _expression-field-extended-type_ ::= _designator_ `:`
+    _expression-extended-return-type_
+-   _proper-field-extended-type_ ::= _designator_ `:`
+    _proper-extended-return-type_
+-   _field-extended-type_ ::= _field-decl_
+-   _field-extended-type_ ::= _proper-field-extended-type_
+-   _proper-extended-return-type_ ::= `{` [_expression-field-extended-type_
+    `,`]\* _proper-extended-type_ [`,` _field-extended-type_]\* `}`
+
+A struct literal of extended return types denotes a struct extended type whose
+field names and their extended types are specified by the comma-separated field
+extended types. To avoid formal ambiguity, this grammar rule requires at least
+one of the field extended types to be proper.
+
+> **Open question:** Should there be a way to specify symbolic or template phase
+> in extended return types?
 
 #### Deferred initialization from values and references
 
 TODO: This section needs to be updated to reflect the addition of `-> val`
-returns in [proposal #5434](/proposals/p5434.md). This section could be replaced
-by a statement that initializing returns may be replaced by value returns when
-that is safe and correct, moving much of this content into a description of how
-value returns works.
+returns in
+[proposal #5434](/proposals/p005434-ref-parameters-arguments-returns-and-val-returns.md).
+This section could be replaced by a statement that initializing returns may be
+replaced by value returns when that is safe and correct, moving much of this
+content into a description of how value returns works.
 
 Carbon also makes the evaluation of function calls and return statements tightly
 linked in order to enable more efficiency improvements. It allows the actual
@@ -629,6 +805,311 @@ The model of initialization of returns also facilitates the use of
 [`returned var` declarations](control_flow/return.md#returned-var). These
 directly observe the storage provided for initialization of a function's return.
 
+## Extended types
+
+We typically treat the category and type of an expression as independent
+properties. However, in some cases we need to deal with them as an integrated
+whole. The _extended type_ of an expression captures all of the information
+about it that is visible to the type system, while abstracting away all other
+information about it. Thus, extended types are a generalization of types: what
+we conventionally call "types" are really the types of objects and values,
+whereas extended types are the types of expressions and patterns. The type
+`Core.ExtType` represents the type of an extended type constant, just as `type`
+represents the type of an object type constant.
+
+A _primitive extended type_ currently consists of a type, an expression
+category, an expression phase, and optionally a constant value (which is present
+if and only if the expression phase is not "runtime"). When dealing with
+primitive extended types, which is the common case, we can treat each of those
+properties as independent. For convenience, in this section we will use the
+notation `<T, C, P, V>` to represent a primitive extended type with type `T`,
+category `C`, phase `P` and value `V`, but this is not Carbon syntax.
+
+Other extended types are called _composite extended types_, and there are two
+kinds:
+
+A _tuple extended type_ can be thought of as a tuple of extended types, just as
+a tuple type can be thought of as a tuple of types. The extended type of a tuple
+literal is a tuple extended type, whose elements are the extended types of the
+literal elements.
+
+> **TODO:** Extend this to support variadic extended types.
+
+A _struct extended type_ can be thought of as a struct whose fields are extended
+types, just as a struct type can be thought of as a struct whose fields are
+types. The extended type of a struct literal is a struct extended type with the
+same field names, whose values are the extended types of the corresponding
+fields of the struct literal.
+
+The _type component_ of an extended type is defined as follows:
+
+-   The type component of a primitive extended type `<T, C, P, V>` is `T`.
+-   The type component of a tuple extended type is a tuple of the type
+    components of its elements.
+-   The type component of a struct extended type is a struct whose field names
+    are the field names of the struct extended type and whose field types are
+    the type components of the corresponding elements.
+
+The _category component_ and _phase component_ of an extended type are defined
+likewise. The category component of a struct extended type is called a _struct
+category_, and the category component of a tuple extended type is called a
+_tuple category_.
+
+The type of an expression is the type component of the expression's extended
+type.
+
+Evaluating an expression produces a _result_. It can be defined recursively in
+terms of the expression's extended type:
+
+-   The result of an initializing expression is an
+    [initializing result](#initializing-results).
+-   The result of a value expression is a value.
+-   The result of a reference expression is a reference of the same kind.
+-   The result of an expression with tuple extended type is a tuple of results.
+-   The result of an expression with struct extended type is a struct of
+    results.
+
+An expression and its result always have the same extended type.
+
+The code that accesses the result of an expression is said to _consume_ that
+result, and every primitive-extended-type result is consumed exactly once
+(except in certain narrow contexts where the result is known not to be
+initializing). If a result isn't explicitly accessed, such as when the
+expression is used as a statement, it is said to be _discarded_, which consumes
+it in the absence of an explicit consumer. Discarding an initializing result
+materializes and then immediately destroys it. Discarding an entire ephemeral
+reference destroys the object it refers to. Discarding a value or any other kind
+of reference is a no-op.
+
+### Initializing results
+
+As discussed earlier, evaluation of an initializing expression takes as an input
+the result location that it initializes, which is implicitly provided by the
+context in which the evaluation takes place. In some cases, the context may
+obtain the location from its own context, and so on. For example:
+
+```carbon
+class C {
+  private var i: i32;
+
+  fn Make() -> C {
+    return {.i = 0};
+  }
+}
+
+fn F() -> C {
+  return C.Make();
+}
+
+fn G() {
+  var c: C = F();
+}
+```
+
+By default, a function call is an initializing expression, and a `return`
+statement initializes the call's result location (which is passed as a hidden
+output parameter). So when the declaration of `c` is evaluated, its storage is
+implicitly passed into `F()` as an output parameter, which is initialized by the
+`return` statement inside `F`. When that `return` statement is evaluated to
+initialize the result location, it likewise implicitly passes the storage into
+`C.Make()` as an output parameter, which is initialized by the `return`
+statement inside `C.Make`. Finally, that `return` statement initializes the
+result location (which is still the location of `c`'s storage) by
+[direct initialization](#direct-initialization) from the value expression
+`{.i = 0}`.
+
+Notice that the implicit storage parameter propagates "backwards", into an
+expression from the code that uses its result. In order to simplify the
+description of the language, we usually won't explicitly discuss the result
+locations of initializing expressions, or how they're propagated. Instead, this
+propagation is encapsulated inside the _initializing result_, which is the
+notional result of an initializing expression.
+
+Whenever an initializing result is consumed, that implicitly means that the
+consumer passes a result location into the evaluation of the initializing
+expression. The source of that location depends on the consumer:
+
+-   If the consumer is a temporary materialization conversion, the result
+    location is newly-allocated temporary storage (which the consumer may
+    subsequently lifetime-extend to durable storage).
+-   If the consumer is a `return` statement, and the initializing result
+    corresponds to an initializing sub-extended-type of the function's return
+    extended type, the result location is the implicit output parameter
+    corresponding to that initializing sub-extended-type.
+
+### Extended type conversions
+
+A conversion between extended types can be broken down into up to three steps:
+type conversion, category conversion, and phase conversion. These convert the
+extended type to a particular target type, category, and phase component
+(respectively). These steps aren't fully orthogonal: type conversions can change
+the category and phase components as a byproduct, and category conversions can
+change the phase component. However, category conversions can't change the type
+component, and phase conversions can't change either of the other two, so
+converting the type, then category, then phase, ensures that we converge on the
+desired result.
+
+Any of these steps may be omitted, depending on whether the context imposes
+requirements on the corresponding component. Most commonly, an operand position
+requires its operand to have a primitive extended type with a particular
+category, usually with a particular type, and sometimes with a particular phase.
+
+Phase conversions cannot change the extended type structure; they can only apply
+primitive phase conversions to primitive sub-extended-types. Type and category
+conversions are more complex, and are covered in the next two sections.
+
+Note that these rules will implicitly convert between primitive and composite
+extended types in both directions (except that a composite containing references
+cannot be converted to a primitive extended type). As a result, although the
+difference between primitive and composite extended types is observable by way
+of overloading, it can't reliably carry any higher-level meaning, and should be
+used only as an optimization tool.
+
+Note that this section describes the _logical structure_ of extended type
+conversions. As such, it primarily describes them "breadth-first", as a sequence
+of operations that each applies to the whole expression by recursively operating
+on its parts. However, the _physical execution_ of these conversions is actually
+depth-first, applying as many operations as possible to a minimal subexpression
+before moving on to the next one. The details of that process are described
+[here](pattern_matching.md#evaluation-order).
+
+#### Type conversions
+
+See [here](expressions/implicit_conversions.md) for overall information about
+type conversions. Conversions involving struct, tuple, and array types are
+described here because of their unique interactions with extended types of
+expressions.
+
+> **TODO:** A forthcoming proposal is expected to update the type conversion
+> interfaces to permit user-defined conversions to depend on the extended type
+> of the input, and customize the extended type of the output. Once that is
+> done, these "built in" conversions should be presented as implementations of
+> those interfaces, possibly with some "magic" for things like introspecting on
+> struct field names.
+
+Each of the conversions described in this section is explicit if and only if it
+invokes another explicit type conversion. Otherwise, it is implicit.
+
+A type conversion of an expression with primitive extended type to a
+[compatible type](classes.md#compatible-types) just re-interprets
+the expression's result with a new type, so it requires no run-time work, and
+has the same category as the input expression.
+
+A result `source` that has a struct type can be converted to a struct type
+`Dest` if they have the same set of field names:
+
+-   If the type of `source` is `Dest`, return `source`.
+-   If `source` is a struct result, for each field name `F` in `Dest`,
+    type-convert `source.F` to `Dest.F`. Return a struct result where each field
+    `F` is set to the result of the corresponding conversion.
+-   If `source` is a primitive result, convert it to a struct result by
+    [extended type decomposition](#category-conversions), and then type-convert
+    the result to `Dest` and return the result.
+
+Note that the sub-conversions invoked here are not necessarily defined; if so,
+the conversion itself is not defined.
+
+There is a conversion to a class type `Dest` from a result `source` that has a
+struct type, if there is a conversion from `source` to a struct type that has
+the same field names as `Dest` (including a `.base` field if `Dest` is a derived
+class), with the same types, in the same order. The conversion type-converts
+`source` to that struct type, category-converts that to an initializing
+expression of the struct type, and then reinterprets it as an initializing
+expression of `Dest` (which is layout-compatible with the struct type by
+construction).
+
+Note that some fields of an object may be initialized directly by the evaluation
+of the source expression, while others may be initialized by the conversions
+described here. The conversions initialize fields in their declaration order,
+but the evaluation of the source expression always happens before any of the
+conversions, and happens in the source expression's lexical order, so the fields
+of an object are not necessarily initialized in declaration order.
+
+Conversions between tuple types are defined in the same way, treating tuples as
+structs that have fields named `.0`, `.1`, etc, in numerical order.
+
+There is a conversion to `array(T, N)` from any expression with a tuple extended
+type of exactly `N` elements, whose type components are convertible to `T`. The
+conversion is an initializing expression, which type-converts each source
+element to `T`, and initializes the corresponding array element from the result
+of that conversion.
+
+#### Category conversions
+
+_Extended type composition_ converts an expression of composite extended type
+with consistent category to a primitive extended type as follows (where `min` as
+applied to phases uses the ordering "runtime" < "symbolic" < "template"):
+
+-   An expression of tuple extended type
+    `(<T1, C, P1, V1>, <T2, C, P2, V2>, ... <TN, C, PN, VN>)` can be converted
+    to a primitive extended type
+    `<(T1, T2, ..., TN), C, min(P1, P2, ..., PN), (V1, V2, ... VN)>`.
+-   An expression of struct extended type `{.a = <Ta, C, Pa, Va>, .b = <Tb, C,
+    Pb, Vb>, ... .z = <Tz, C, Pz, Vz>}` can be converted to a primitive extended
+    type `<{.a = Ta, .b = Tb, ... .z = Tz}, C, min(Pa, Pb, ... Pz), {.a = Va,
+    .b = Vb, ... .z = Vz}>`.
+
+When `C` is "value", composition forms a value representation of the aggregate
+from value representations of the elements. When `C` is "initializing", it
+transforms initializing expressions for each element into a single initializing
+expression that initializes the whole aggregate. `C` cannot be a reference
+category, because an aggregate of references to independent objects can't be
+replaced by a reference to a single aggregate object in a single step.
+
+_Extended type decomposition_ is the inverse of extended type composition. It
+converts an expression with primitive extended type to a composite extended type
+as follows:
+
+-   An expression with primitive extended type `<(T0, T1, ..., TN), C, P, V>`
+    can be converted to a tuple extended type
+    `(<T0, CC, P, V.0>, <T1, CC, P, V.1>, ... <TN, CC, P, V.N>)`.
+-   An expression with primitive extended type
+    `<{.a = Ta, .b = Tb, ... .z = Tz}, C, P, V>` can be converted to a struct
+    extended type
+    `{.a = <Ta, CC, P, V.a>, .b = <Tb, CC, P, V.b>, ... .z = <Tz, CC, P, V.z>}`.
+
+The category `CC` of the resulting sub-extended-types is the same as `C`, with
+two exceptions:
+
+-   If `C` is "durable entire reference", `CC` will be "durable non-entire
+    reference", because the sub-extended-types don't refer to complete objects.
+    This doesn't apply to ephemeral entire references, because in that case
+    extended type decomposition implicitly ends the lifetime of the original
+    aggregate, promoting its elements to complete objects with independent
+    lifetimes.
+-   If `C` is "initializing", the original expression is materialized before it
+    is decomposed, so `CC` will be "ephemeral entire reference".
+
+By convention, extended type decomposition is a no-op when applied to an
+expression with struct or tuple extended type.
+
+_Category conversion_ converts an expression to have a given category component
+without changing its type component. The conversion works by combining extended
+type composition and decomposition with primitive category conversions, and is
+defined recursively:
+
+-   If the target category component is a tuple, the source extended type must
+    have a type component that is a tuple type with the same arity. Convert the
+    source to a tuple extended type by extended type decomposition, and then
+    category-convert each source sub-extended-type to the corresponding target
+    sub-category.
+-   If the target category component is a struct, the source extended type must
+    have a type component that is a struct type with the same set of field names
+    in the same order. Convert the source to a struct extended type by extended
+    type decomposition, and then category-convert each source sub-extended-type
+    to the corresponding target sub-category.
+-   If the target category is a primitive category `C`:
+    -   If the source extended type is primitive, convert to `C` by applying
+        primitive category conversions.
+    -   If the source extended type is composite and `C` is a reference
+        category, category-convert the source extended type to "initializing",
+        and then convert the result to `C` by applying primitive category
+        conversions.
+    -   If the source extended type is composite and `C` is not a reference
+        category, category-convert each source sub-extended-type to `C`, and
+        then convert the aggregate result of these conversions to `C` by
+        extended type composition.
+
 ## Pointers
 
 Pointers in Carbon are the primary mechanism for _indirect access_ to storage
@@ -652,7 +1133,8 @@ specialized constructs given the specialized nature of these operations.
 ### Reference types
 
 TODO: This section needs to be updated to reflect
-[proposal #5434](/proposals/p5434.md).
+[proposal #5434](/proposals/p005434-ref-parameters-arguments-returns-and-val-returns.md)
+and [proposal #8110](/proposals/p008110-remove-bound.md).
 
 Unlike C++, Carbon does not currently have reference types. The only form of
 indirect access are pointers. There are a few aspects to this decision that need
@@ -681,15 +1163,15 @@ distinction between indirect access and direct access.
 For a full discussion of the tradeoffs of these design decisions, see the
 alternatives considered section of [P2006]:
 
--   [References in addition to pointers](/proposals/p2006.md#references-in-addition-to-pointers)
--   [Syntax-free or automatic dereferencing](/proposals/p2006.md#syntax-free-or-automatic-dereferencing)
--   [Exclusively using references](/proposals/p2006.md#exclusively-using-references)
+-   [References in addition to pointers](/proposals/p002006-values-variables-pointers-and-references.md#references-in-addition-to-pointers)
+-   [Syntax-free or automatic dereferencing](/proposals/p002006-values-variables-pointers-and-references.md#syntax-free-or-automatic-dereferencing)
+-   [Exclusively using references](/proposals/p002006-values-variables-pointers-and-references.md#exclusively-using-references)
 
 ### Pointer syntax
 
 The type of a pointer to a type `T` is written with a postfix `*` as in `T*`.
-Dereferencing a pointer is a [_reference expression_] and is written with a prefix
-`*` as in `*p`:
+Dereferencing a pointer is a [_reference expression_] and is written with a
+prefix `*` as in `*p`:
 
 ```carbon
 var i: i32 = 42;
@@ -704,7 +1186,7 @@ pointer types as they are commonly written in code and are expected to be
 extremely common and a key anchor of syntactic similarity between the languages.
 The different alternatives and tradeoffs for this syntax issue were discussed
 extensively in [#523] and are summarized in the
-[proposal](/proposals/p2006.md#alternative-pointer-syntaxes).
+[proposal](/proposals/p002006-values-variables-pointers-and-references.md#alternative-pointer-syntaxes).
 
 [#523]: https://github.com/carbon-language/carbon-lang/issues/523
 
@@ -736,8 +1218,8 @@ The interface might look like:
 
 ```carbon
 interface Pointer {
-  let ValueT:! Type;
-  fn Dereference[self: Self]() -> ValueT*;
+  let ValueT: Type;
+  fn Dereference(self) -> ValueT*;
 }
 ```
 
@@ -745,13 +1227,13 @@ Here is an example using a hypothetical `TaggedPtr` that carries some extra
 integer tag next to the pointer it emulates:
 
 ```carbon
-class TaggedPtr(T:! Type) {
+class TaggedPtr(T: Type) {
   var tag: Int32;
   var ptr: T*;
 }
-external impl [T:! Type] TaggedPtr(T) as Pointer {
-  let ValueT:! T;
-  fn Dereference[self: Self]() -> T* { return self.ptr; }
+external impl [T: Type] TaggedPtr(T) as Pointer {
+  let ValueT: T;
+  fn Dereference(self) -> T* { return self.ptr; }
 }
 
 fn Test(arg: TaggedPtr(T), dest: TaggedPtr(TaggedPtr(T))) {
@@ -767,9 +1249,9 @@ that formed by `var` declarations. This interface is implemented for normal
 pointers as a no-op:
 
 ```carbon
-impl [T:! Type] T* as Pointer {
-  let ValueT:! Type = T;
-  fn Dereference[self: Self]() -> T* { return self; }
+impl [T: Type] T* as Pointer {
+  let ValueT: Type = T;
+  fn Dereference(self) -> T* { return self; }
 }
 ```
 
@@ -794,29 +1276,29 @@ _thread-safe_ interface subset of an otherwise _thread-compatible_ type.
 
 Note that `const T` is a type qualification and is generally orthogonal to
 expression categories or what form of pattern is used, including for object
-parameters. Notionally, it can occur both with `addr` and value object
+parameters. Notionally, it can occur both with `ref` and value object
 parameters. However, on value patterns, it is redundant as there is no
 meaningful distinction between a value expression of type `T` and type
 `const T`. For example, given a type and methods:
 
 ```carbon
 class X {
-  fn Method[self: Self]();
-  fn ConstMethod[self: const Self]();
-  fn AddrMethod[addr self: Self*]();
-  fn AddrConstMethod[addr self: const Self*]();
+  fn Method(self);
+  fn ConstMethod(self: const Self);
+  fn RefMethod(ref self);
+  fn RefConstMethod(ref self: const Self);
 }
 ```
 
 The methods can be called on different kinds of expressions according to the
 following table:
 
-|  Expression category: | `let x: X` <br/> (value) | `let x: const X` <br/> (const value) | `var x: X` <br/> (reference) | `var x: const X` <br/> (const reference) |
-| --------------------: | ------------------------ | ------------------------------------ | ---------------------------- | ---------------------------------------- |
-|         `x.Method();` | ✅                       | ✅                                   | ✅                           | ✅                                       |
-|    `x.ConstMethod();` | ✅                       | ✅                                   | ✅                           | ✅                                       |
-|     `x.AddrMethod();` | ❌                       | ❌                                   | ✅                           | ❌                                       |
-| `x.AddrConstMethod()` | ❌                       | ❌                                   | ✅                           | ✅                                       |
+| Expression category: | `let x: X` <br/> (value) | `let x: const X` <br/> (const value) | `var x: X` <br/> (reference) | `var x: const X` <br/> (const reference) |
+| -------------------: | ------------------------ | ------------------------------------ | ---------------------------- | ---------------------------------------- |
+|        `x.Method();` | ✅                       | ✅                                   | ✅                           | ✅                                       |
+|   `x.ConstMethod();` | ✅                       | ✅                                   | ✅                           | ✅                                       |
+|     `x.RefMethod();` | ❌                       | ❌                                   | ✅                           | ❌                                       |
+| `x.RefConstMethod()` | ❌                       | ❌                                   | ✅                           | ✅                                       |
 
 The `const T` type has the same representation as `T` with the same field names,
 but all of its field types are also `const`-qualified. Other than fields, all
@@ -859,12 +1341,11 @@ and realistic Carbon code patterns that cannot be expressed with the tools in
 this proposal in order to motivate a minimal extension. Some candidates based on
 functionality already proposed here or for [classes](/docs/design/classes.md):
 
--   Allow overloading between `addr me` and `me` in methods. This is among the
-    most appealing as it _doesn't_ have the combinatorial explosion. But it is
-    also very limited as it only applies to the implicit object parameter.
+-   Allow overloading between `ref self` and `self` in methods. This is among
+    the most appealing as it _doesn't_ have the combinatorial explosion. But it
+    is also very limited as it only applies to the implicit object parameter.
 -   Allow overloading between `var` and non-`var` parameters.
--   Expand the `addr` technique from object parameters to all parameters, and
-    allow overloading based on it.
+-   Allow overloading between `ref` and non-`ref` parameters in general.
 
 Perhaps more options will emerge as well. Again, the goal isn't to completely
 preclude pursuing this direction, but instead to try to ensure it is only
@@ -926,8 +1407,8 @@ will require that the type containing that specifier satisfies the constraint
 
 ```carbon
 interface ReferenceImplicitAs {
-  let T:! type;
-  fn Convert[addr self: const Self*]() -> T;
+  let T: type;
+  fn Convert(ref self: const Self) -> T;
 }
 ```
 
@@ -959,7 +1440,7 @@ class StringView {
   }
 
   // A typical readonly view of a string API...
-  fn ExampleMethod[self: Self]() { ... }
+  fn ExampleMethod(self) { ... }
 }
 
 class String {
@@ -972,22 +1453,22 @@ class String {
   private var capacity: i64;
 
   impl as ReferenceImplicitAs where .T = StringView {
-    fn Op[addr self: const Self*]() -> StringView {
+    fn Op(ref self: const Self) -> StringView {
       // Because this is called on the String object prior to it becoming
       // a value, we can access an SSO buffer or other interior pointers
       // of `self`.
-      return StringView.Make(self->data_ptr, self->size);
+      return StringView.Make(self.data_ptr, self.size);
     }
   }
 
   // We can directly declare methods that take `self` as a `StringView` which
   // will cause the caller to implicitly convert value expressions to
   // `StringView` prior to calling.
-  fn ExampleMethod[self: StringView]() { self.ExampleMethod(); }
+  fn ExampleMethod(self: StringView) { self.ExampleMethod(); }
 
   // Or we can use a value binding for `self` much like normal, but the
   // implementation will be constrained because of the custom value rep.
-  fn ExampleMethod2[self: String]() {
+  fn ExampleMethod2(self: String) {
     // Error due to custom value rep:
     self.data_ptr;
 
@@ -998,8 +1479,8 @@ class String {
   // Note that even though the `Self` type is `const` qualified here, this
   // cannot be called on a `String` value! That would require us to convert to a
   // `StringView` that does not track the extra data member.
-  fn Capacity[addr self: const Self*]() -> i64 {
-    return self->capacity;
+  fn Capacity(ref self: const Self) -> i64 {
+    return self.capacity;
   }
 }
 ```
@@ -1032,29 +1513,37 @@ itself.
 
 ## Alternatives considered
 
--   [No `var` introducer keyword](/proposals/p0339.md#no-var-introducer-keyword)
--   [Name of the `var` statement introducer](/proposals/p0339.md#name-of-the-var-statement-introducer)
--   [Colon between type and identifier](/proposals/p0339.md#colon-between-type-and-identifier)
--   [Type elision](/proposals/p0339.md#type-elision)
--   [Type ordering](/proposals/p0618.md#type-ordering)
--   [Elide the type instead of using `auto`](/proposals/p0851.md#elide-the-type-instead-of-using-auto)
--   [Value expression escape hatches](/proposals/p2006.md#value-expression-escape-hatches)
--   [References in addition to pointers](/proposals/p2006.md#references-in-addition-to-pointers)
--   [Syntax-free or automatic dereferencing](/proposals/p2006.md#syntax-free-or-automatic-dereferencing)
--   [Exclusively using references](/proposals/p2006.md#exclusively-using-references)
--   [Alternative pointer syntaxes](/proposals/p2006.md#alternative-pointer-syntaxes)
--   [Alternative syntaxes for locals](/proposals/p2006.md#alternative-syntaxes-for-locals)
+-   [No `var` introducer keyword](/proposals/p000339-var-statement.md#no-var-introducer-keyword)
+-   [Name of the `var` statement introducer](/proposals/p000339-var-statement.md#name-of-the-var-statement-introducer)
+-   [Colon between type and identifier](/proposals/p000339-var-statement.md#colon-between-type-and-identifier)
+-   [Type elision](/proposals/p000339-var-statement.md#type-elision)
+-   [Type ordering](/proposals/p000618-var-ordering.md#type-ordering)
+-   [Elide the type instead of using `auto`](/proposals/p000851-variable-type-inference.md#elide-the-type-instead-of-using-auto)
+-   [Value expression escape hatches](/proposals/p002006-values-variables-pointers-and-references.md#value-expression-escape-hatches)
+-   [References in addition to pointers](/proposals/p002006-values-variables-pointers-and-references.md#references-in-addition-to-pointers)
+-   [Syntax-free or automatic dereferencing](/proposals/p002006-values-variables-pointers-and-references.md#syntax-free-or-automatic-dereferencing)
+-   [Exclusively using references](/proposals/p002006-values-variables-pointers-and-references.md#exclusively-using-references)
+-   [Alternative pointer syntaxes](/proposals/p002006-values-variables-pointers-and-references.md#alternative-pointer-syntaxes)
+-   [Alternative syntaxes for locals](/proposals/p002006-values-variables-pointers-and-references.md#alternative-syntaxes-for-locals)
+-   [Mixed expression categories](/proposals/p005545-expression-form-basics.md#mixed-expression-categories)
+-   [Don't implicitly convert to less-primitive forms](/proposals/p005545-expression-form-basics.md#dont-implicitly-convert-to-less-primitive-forms)
+-   [Use `exprtype` and `expr` keywords](/proposals/p007254-replace-and-with-keywords-and-contextual-defaults.md#use-exprtype-and-expr-keywords)
 
 ## References
 
--   [Proposal #257: Initialization of memory and values][p0257]
--   [Proposal #339: `var` statement][p0339]
--   [Proposal #618: `var` ordering][p0618]
--   [Proposal #851: auto keyword for vars][p0851]
--   [Proposal #2006: Values, variables, and pointers][p2006]
+-   [Proposal #257: Initialization of memory and values][#257]
+-   [Proposal #339: `var` statement][#339]
+-   [Proposal #618: `var` ordering][#618]
+-   [Proposal #851: auto keyword for vars][#851]
+-   [Proposal #2006: Values, variables, and pointers][#2006]
+-   [Proposal #5545: Expression form basics][#5545]
+-   [Proposal #7254: Replace `:!` and `:?` with keywords and contextual
+    defaults][#7254]
 
-[p0257]: /proposals/p0257.md
-[p0339]: /proposals/p0339.md
-[p0618]: /proposals/p0618.md
-[p0851]: /proposals/p0851.md
-[p2006]: /proposals/p2006.md
+[#257]: /proposals/p000257-initialization-of-memory-and-variables.md
+[#339]: /proposals/p000339-var-statement.md
+[#618]: /proposals/p000618-var-ordering.md
+[#851]: /proposals/p000851-variable-type-inference.md
+[#2006]: /proposals/p002006-values-variables-pointers-and-references.md
+[#5545]: /proposals/p005545-expression-form-basics.md
+[#7254]: /proposals/p007254-replace-and-with-keywords-and-contextual-defaults.md

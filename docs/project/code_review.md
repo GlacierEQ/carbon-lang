@@ -23,11 +23,13 @@ SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
     -   [Responding to review comments](#responding-to-review-comments)
         -   [Responding to questions or confusion](#responding-to-questions-or-confusion)
         -   [Understand the feedback in the comments](#understand-the-feedback-in-the-comments)
+    -   [Fixing conflicts with trunk](#fixing-conflicts-with-trunk)
 -   [Code reviewer guide](#code-reviewer-guide)
     -   [How quickly should you respond to a review request?](#how-quickly-should-you-respond-to-a-review-request)
     -   [What should be covered by a review?](#what-should-be-covered-by-a-review)
     -   [Writing review comments](#writing-review-comments)
     -   [Approving the change](#approving-the-change)
+    -   [Pausing reviews and reassigning PRs](#pausing-reviews-and-reassigning-prs)
 -   [Merging pull requests](#merging-pull-requests)
     -   [Merge commit descriptions](#merge-commit-descriptions)
 -   [Resolving an impasse or conflict](#resolving-an-impasse-or-conflict)
@@ -86,11 +88,11 @@ In Carbon, developers will focus on particular areas, loosely broken down as:
     -   We split out auto-assignment by explorer, toolchain, and other files
         (including documentation).
 
-[Auto-assignment](/.github/workflows/auto_assign_prs.yaml) will help find
-owners, but won't always be perfect -- developers may take a PR they weren't
-auto-assigned in order to help review go quickly. Contributors can also request
-multiple reviewers, but it can be daunting to get feedback from a large number
-of reviewers, so we suggest keeping the number of reviewers reasonably small.
+[Auto-assignment](/CODEOWNERS) will help find owners, but won't always be
+perfect -- developers may take a PR they weren't auto-assigned in order to help
+review go quickly. Contributors can also request multiple reviewers, but it can
+be daunting to get feedback from a large number of reviewers, so we suggest
+keeping the number of reviewers reasonably small.
 
 Any reviews that explicitly request changes should be addressed, either with the
 changes or an explanation of why not, before a pull request is merged. Further,
@@ -124,15 +126,9 @@ mechanical best practices to most effectively navigate them.
     -   Make any in-file comments needed, but add them to a pending review
         rather than sending them directly.
     -   Finish the review and add any top-level review comments there.
--   If you are an owner who will be providing approval for the change, then make
-    sure to mark a review as requesting changes when you want the author to
-    begin addressing your comment. Only use the "comment" review state if you
-    are still in the process of reviewing and don't expect the author to begin
-    working on further changes.
-    -   If you are not an owner asked to approve, use the difference between a
-        comment and requesting a change to help the author know whether to
-        circle back with you before landing the pull request if the relevant
-        owner(s) approve it.
+-   Don't mark reviews as requesting changes. Sometimes reviewers get busy and
+    somebody else approves; the "request changes" feature still blocks merges
+    until the original requester approves, which can slow reviews down.
 -   Don't reply to in-file comment threads in the conversation view, or with
     direct single reply comments.
     -   Add all replies to in-file comment threads using the `Files Changed` tab
@@ -233,6 +229,11 @@ far. It is still possible to shrink a change so much that it becomes nonsensical
 in isolation. For example, a change without appropriate tests is not
 self-contained.
 
+When a series of small changes build on each other before earlier ones have
+merged, see
+[Dependent pull requests](pull_request_workflow.md#dependent-pull-requests) for
+how stacked pull requests are tracked and reviewed.
+
 ### Responding to review comments
 
 Many comments have easy and simple responses. The easiest is **"Done"**. When
@@ -329,6 +330,13 @@ impasse or conflict and shift strategy to
 long delays between these iterations. Consider discussing over Discord chat or
 scheduling a quick video chat on the specific issue. This can avoid multi-hour
 -- or multi-day -- round trips.
+
+### Fixing conflicts with trunk
+
+If a PR has conflicts with trunk, those conflicts must be resolved before the PR
+can be merged. If the PR is already in review, prefer to wait until review is
+mostly done before fixing the conflicts. Conflicts should be fixed by way of a
+merge commit rather than rebasing.
 
 ## Code reviewer guide
 
@@ -446,6 +454,18 @@ author can always come back to you if they have questions, and we can always
 revert changes if the resolution for some reason diverges wildly from your
 expectations.
 
+### Pausing reviews and reassigning PRs
+
+When temporarily unavailable to review, for example due to a vacation, reviewers
+can either mark themselves as
+[busy in GitHub](https://docs.github.com/en/account-and-profile/tutorials/personalize-your-profile#setting-a-status),
+or ask an admin to stop assignment (using
+["Never assign to certain team members"](https://docs.github.com/en/organizations/organizing-members-into-teams/managing-code-review-settings-for-your-team#configuring-auto-assignment)).
+
+A PR's reviewer can also be changed to a team, such as
+`carbon-language/toolchain-reviewers`, and it should be automatically
+reassigned. This can be done by anyone, not just a reviewer.
+
 ## Merging pull requests
 
 Pull requests are ready to be merged when reviewers have indicated they're happy
@@ -487,12 +507,12 @@ be productive and has a high risk of becoming acrimonious or worse.
 There are two techniques to use to resolve these situations that should be tried
 early on:
 
-1. Bring another person into the review to help address the specific issue.
-   Typically they should at least be an owner, and may usefully be a
-   [Carbon lead](groups.md#carbon-leads).
+1.  Bring another person into the review to help address the specific issue.
+    Typically they should at least be an owner, and may usefully be a
+    [Carbon lead](groups.md#carbon-leads).
 
-2. Ask the specific question in a broader forum, such as Discord, in order to
-   get a broad set of perspectives on a particular area or issue.
+2.  Ask the specific question in a broader forum, such as Discord, in order to
+    get a broad set of perspectives on a particular area or issue.
 
 The goal of these steps isn't to override the author or the reviewer, but to get
 more perspectives and voices involved. Often this will clarify the issue and its

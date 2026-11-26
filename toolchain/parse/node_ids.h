@@ -7,6 +7,7 @@
 
 #include "toolchain/base/index_base.h"
 #include "toolchain/lex/token_index.h"
+#include "toolchain/parse/node_category.h"
 #include "toolchain/parse/node_kind.h"
 
 namespace Carbon::Parse {
@@ -36,8 +37,7 @@ struct NodeId : public IdBase<NodeId> {
     CARBON_DCHECK(index < Max, "Index out of range: {0}", index);
   }
 
-  // NOLINTNEXTLINE(google-explicit-constructor)
-  constexpr NodeId(NoneNodeId /*none*/) : IdBase(NoneIndex) {}
+  explicit(false) constexpr NodeId(NoneNodeId /*none*/) : IdBase(NoneIndex) {}
 };
 
 // For looking up the type associated with a given id type.
@@ -57,8 +57,8 @@ struct NodeIdForKind : public NodeId {
     return NodeIdForKind(node_id);
   }
 
-  // NOLINTNEXTLINE(google-explicit-constructor)
-  constexpr NodeIdForKind(NoneNodeId /*none*/) : NodeId(NoneIndex) {}
+  explicit(false) constexpr NodeIdForKind(NoneNodeId /*none*/)
+      : NodeId(NoneIndex) {}
 
  private:
   // Private to prevent accidental explicit construction from an untyped
@@ -84,13 +84,13 @@ struct NodeIdInCategory : public NodeId {
   // Support conversion from `NodeIdForKind<Kind>` if Kind's category
   // overlaps with `Category`.
   template <const NodeKind& Kind>
-  // NOLINTNEXTLINE(google-explicit-constructor)
-  NodeIdInCategory(NodeIdForKind<Kind> node_id) : NodeId(node_id) {
+  explicit(false) NodeIdInCategory(NodeIdForKind<Kind> node_id)
+      : NodeId(node_id) {
     CARBON_CHECK(Kind.category().HasAnyOf(Category));
   }
 
-  // NOLINTNEXTLINE(google-explicit-constructor)
-  constexpr NodeIdInCategory(NoneNodeId /*none*/) : NodeId(NoneIndex) {}
+  explicit(false) constexpr NodeIdInCategory(NoneNodeId /*none*/)
+      : NodeId(NoneIndex) {}
 
  private:
   // Private to prevent accidental explicit construction from an untyped
@@ -106,16 +106,33 @@ using AnyMemberAccessId =
     NodeIdInCategory<NodeCategory::MemberName | NodeCategory::MemberExpr |
                      NodeCategory::IntConst>;
 using AnyModifierId = NodeIdInCategory<NodeCategory::Modifier>;
-using AnyPatternId = NodeIdInCategory<NodeCategory::Pattern>;
+using AnyPatternId =
+    NodeIdInCategory<NodeCategory::Pattern | NodeCategory::Expr>;
 using AnyStatementId =
     NodeIdInCategory<NodeCategory::Statement | NodeCategory::Decl>;
+using AnyRequireImplsId = NodeIdInCategory<NodeCategory::RequireImpls>;
 using AnyRequirementId = NodeIdInCategory<NodeCategory::Requirement>;
+using AnyObserveOperatorId = NodeIdInCategory<NodeCategory::ObserveOperator>;
+using AnyObserveOperandId =
+    NodeIdInCategory<NodeCategory::Expr | NodeCategory::ObserveOperator>;
 using AnyNonExprNameId = NodeIdInCategory<NodeCategory::NonExprName>;
 using AnyPackageNameId = NodeIdInCategory<NodeCategory::PackageName>;
+using AnyReturnSpecifierId = NodeIdInCategory<NodeCategory::ReturnSpecifier>;
+
+namespace Internal {
+template <typename T>
+concept IsNodeKind = std::same_as<std::remove_cvref_t<T>, NodeKind> ||
+                     std::same_as<std::remove_cvref_t<T>, NodeKind::Definition>;
+
+template <typename T>
+concept IsTypedNode = requires {
+  { T::Kind } -> IsNodeKind;
+};
+}  // namespace Internal
 
 // NodeId with kind that matches one of the `T::Kind`s.
 template <typename... T>
-  requires(sizeof...(T) >= 2)
+  requires(sizeof...(T) >= 2 && (Internal::IsTypedNode<T> && ...))
 struct NodeIdOneOf : public NodeId {
  private:
   // True if `OtherT` is one of `T`.
@@ -142,16 +159,14 @@ struct NodeIdOneOf : public NodeId {
 
   template <const NodeKind& Kind>
     requires(Contains<NodeIdForKind<Kind>>)
-  // NOLINTNEXTLINE(google-explicit-constructor)
-  NodeIdOneOf(NodeIdForKind<Kind> node_id) : NodeId(node_id) {}
+  explicit(false) NodeIdOneOf(NodeIdForKind<Kind> node_id) : NodeId(node_id) {}
 
   template <typename OtherNodeIdOneOf>
     requires(IsSubset<OtherNodeIdOneOf>)
-  // NOLINTNEXTLINE(google-explicit-constructor)
-  NodeIdOneOf(OtherNodeIdOneOf node_id) : NodeId(node_id) {}
+  explicit(false) NodeIdOneOf(OtherNodeIdOneOf node_id) : NodeId(node_id) {}
 
-  // NOLINTNEXTLINE(google-explicit-constructor)
-  constexpr NodeIdOneOf(NoneNodeId /*none*/) : NodeId(NoneIndex) {}
+  explicit(false) constexpr NodeIdOneOf(NoneNodeId /*none*/)
+      : NodeId(NoneIndex) {}
 };
 
 using AnyClassDeclId =
@@ -160,11 +175,23 @@ using AnyClassDeclId =
                 // class, so they are a form of class decls. This avoids
                 // duplicating all of SemIR::ClassDecl.
                 ChoiceDefinitionStartId>;
-using AnyFunctionDeclId = NodeIdOneOf<FunctionDeclId, FunctionDefinitionStartId,
-                                      BuiltinFunctionDefinitionStartId>;
+using AnyFunctionDeclId =
+    NodeIdOneOf<FunctionDeclId, FunctionDefinitionStartId,
+                FunctionTerseDefinitionStartId,
+                BuiltinFunctionDefinitionStartId, LambdaDefinitionStartId,
+                LambdaTerseDefinitionStartId>;
+using AnyFunctionDefinitionStartId =
+    NodeIdOneOf<FunctionDefinitionStartId, FunctionTerseDefinitionStartId>;
+using AnyFunctionDefinitionId =
+    NodeIdOneOf<FunctionDefinitionId, FunctionTerseDefinitionId,
+                BuiltinFunctionDefinitionId>;
+using AnyLambdaDefinitionStartId =
+    NodeIdOneOf<LambdaDefinitionStartId, LambdaTerseDefinitionStartId>;
 using AnyImplDeclId = NodeIdOneOf<ImplDeclId, ImplDefinitionStartId>;
 using AnyInterfaceDeclId =
     NodeIdOneOf<InterfaceDeclId, InterfaceDefinitionStartId>;
+using AnyNamedConstraintDeclId =
+    NodeIdOneOf<NamedConstraintDeclId, NamedConstraintDefinitionStartId>;
 using AnyNamespaceId =
     NodeIdOneOf<NamespaceId, ImportDeclId, LibraryDeclId, PackageDeclId>;
 using AnyPackagingDeclId =
@@ -172,19 +199,36 @@ using AnyPackagingDeclId =
 using AnyPointerDeferenceExprId =
     NodeIdOneOf<PrefixOperatorStarId, PointerMemberAccessExprId>;
 using AnyRuntimeBindingPatternName =
-    NodeIdOneOf<IdentifierNameNotBeforeParamsId, SelfValueNameId,
+    NodeIdOneOf<IdentifierNameNotBeforeSignatureId, SelfValueNameId,
                 UnderscoreNameId>;
+using AnyPrimitiveFormIdId =
+    NodeIdOneOf<RefPrimitiveFormId, VarPrimitiveFormId, ValPrimitiveFormId>;
+using AnyTerseFunctionDefinitionId =
+    NodeIdOneOf<FunctionTerseDefinitionId, LambdaTerseDefinitionId>;
 
 // NodeId with kind that is anything but T::Kind.
 template <typename T>
 struct NodeIdNot : public NodeId {
   constexpr explicit NodeIdNot(NodeId node_id) : NodeId(node_id) {}
-  // NOLINTNEXTLINE(google-explicit-constructor)
-  constexpr NodeIdNot(NoneNodeId /*none*/) : NodeId(NoneIndex) {}
+  explicit(false) constexpr NodeIdNot(NoneNodeId /*none*/)
+      : NodeId(NoneIndex) {}
 };
 
 // Note that the support for extracting these types using the `Tree::Extract*`
 // functions is defined in `extract.cpp`.
+
+// How much of a node's source a diagnostic location for it covers.
+enum class LocExtent : int8_t {
+  // Every token descending from the node.
+  Subtree,
+  // The node's own token alone.
+  Token,
+  // The last name among the node's direct children, which for a declaration
+  // is the name it declares: a qualifier's name is a child of the qualifier.
+  // A node with no name among its direct children, such as an `impl`, covers
+  // its subtree.
+  DeclaredName,
+};
 
 }  // namespace Carbon::Parse
 

@@ -13,11 +13,11 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/iterator.h"
 #include "llvm/ADT/iterator_range.h"
+#include "llvm/Support/TypeName.h"
 #include "toolchain/base/value_store.h"
 #include "toolchain/lex/tokenized_buffer.h"
 #include "toolchain/parse/node_ids.h"
 #include "toolchain/parse/node_kind.h"
-#include "toolchain/parse/typed_nodes.h"
 
 namespace Carbon::Parse {
 
@@ -38,9 +38,9 @@ struct DeferredDefinitionIndex : public IndexBase<DeferredDefinitionIndex> {
 // for these functions in the parse tree to support this reordering.
 struct DeferredDefinition {
   // The node that starts the function definition.
-  FunctionDefinitionStartId start_id;
+  AnyFunctionDefinitionStartId start_id;
   // The function definition node.
-  FunctionDefinitionId definition_id = NodeId::None;
+  AnyFunctionDefinitionId definition_id = NodeId::None;
   // The index of the next method that is not nested within this one.
   DeferredDefinitionIndex next_definition_index = DeferredDefinitionIndex::None;
 };
@@ -134,7 +134,7 @@ class Tree : public Printable<Tree> {
 
   template <typename IdT>
   auto IsValid(IdT id) const -> bool {
-    using T = typename NodeForId<IdT>::TypedNode;
+    using T = NodeForId<IdT>::TypedNode;
     CARBON_DCHECK(node_kind(id) == T::Kind);
     return !node_has_error(id);
   }
@@ -157,7 +157,8 @@ class Tree : public Printable<Tree> {
   auto As(NodeId n) const -> T {
     CARBON_DCHECK(n.has_value());
     CARBON_DCHECK(ConvertTo<T>::AllowedFor(node_kind(n)),
-                  "cannot convert {0} to {1}", node_kind(n), typeid(T).name());
+                  "cannot convert {0} to {1}", node_kind(n),
+                  llvm::getTypeName<T>());
     return T::UnsafeMake(n);
   }
 
@@ -196,7 +197,7 @@ class Tree : public Printable<Tree> {
 
   // The in-memory representation of data used for a particular node in the
   // tree.
-  class NodeImpl {
+  class NodeImpl : public Printable<NodeImpl> {
    public:
     explicit NodeImpl(NodeKind kind, bool has_error, Lex::TokenIndex token)
         : kind_(kind), has_error_(has_error), token_index_(token.index) {
@@ -210,10 +211,14 @@ class Tree : public Printable<Tree> {
       return Lex::TokenIndex(token_index_);
     }
 
+    auto Print(llvm::raw_ostream& output) const -> void {
+      output << "{kind: " << kind_ << ", has_error: " << has_error_
+             << ", token_index: " << token_index_ << "}\n";
+    }
+
    private:
-    // The kind of this node. Note that this is only a single byte.
+    // The kind of this node.
     NodeKind kind_;
-    static_assert(sizeof(kind_) == 1, "TokenKind must pack to 8 bits");
 
     // Whether this node is or contains a parse error.
     //
@@ -234,7 +239,7 @@ class Tree : public Printable<Tree> {
     unsigned token_index_ : Lex::TokenIndex::Bits;
   };
 
-  static_assert(sizeof(NodeImpl) == 4,
+  static_assert(sizeof(NodeImpl) == 8,
                 "Unexpected size of node implementation!");
 
   // Sets the kind of a node. This is intended to allow putting the tree into a
@@ -344,5 +349,10 @@ struct Tree::ConvertTo<NodeIdOneOf<T...>> {
 };
 
 }  // namespace Carbon::Parse
+
+namespace Carbon {
+extern template class ValueStore<Parse::DeferredDefinitionIndex,
+                                 Parse::DeferredDefinition>;
+}  // namespace Carbon
 
 #endif  // CARBON_TOOLCHAIN_PARSE_TREE_H_

@@ -2,9 +2,7 @@
 // Exceptions. See /LICENSE for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
-// INCLUDE-FILE: toolchain/testing/testdata/min_prelude/int.carbon
-// TODO: Add ranges and switch to "--dump-sem-ir-ranges=only".
-// EXTRA-ARGS: --dump-sem-ir-ranges=if-present
+// INCLUDE-FILE: toolchain/testing/testdata/min_prelude/convert.carbon
 //
 // AUTOUPDATE
 // TIP: To test this file alone, run:
@@ -12,117 +10,393 @@
 // TIP: To dump output, run:
 // TIP:   bazel run //toolchain/testing:file_test -- --dump_output --file_tests=toolchain/check/testdata/impl/redeclaration.carbon
 
-interface I {}
+// --- redeclaration_no_class.carbon
+library "[[@TEST_NAME]]";
 
-impl i32 as I;
+interface Z {}
 
-class X {
-  impl i32 as I;
+impl {} as Z;
+impl {} as Z {}
+
+// --- redeclaration_in_class.carbon
+library "[[@TEST_NAME]]";
+
+interface Z {}
+
+// `impl as Z` is normalized to `impl Self as Z` so they are treated as
+// syntactically the same.
+class C {
+  impl as Z;
+  impl as Z;
+  impl Self as Z {}
 }
 
-impl i32 as I {}
+class D {
+  impl Self as Z;
+  impl Self as Z;
+  impl as Z {}
+}
 
-// CHECK:STDOUT: --- redeclaration.carbon
-// CHECK:STDOUT:
-// CHECK:STDOUT: constants {
-// CHECK:STDOUT:   %I.type: type = facet_type <@I> [concrete]
-// CHECK:STDOUT:   %Self.826: %I.type = bind_symbolic_name Self, 0 [symbolic]
-// CHECK:STDOUT:   %int_32: Core.IntLiteral = int_value 32 [concrete]
-// CHECK:STDOUT:   %Int.type: type = generic_class_type @Int [concrete]
-// CHECK:STDOUT:   %Int.generic: %Int.type = struct_value () [concrete]
-// CHECK:STDOUT:   %i32: type = class_type @Int, @Int(%int_32) [concrete]
-// CHECK:STDOUT:   %I.impl_witness: <witness> = impl_witness file.%I.impl_witness_table [concrete]
-// CHECK:STDOUT:   %X: type = class_type @X [concrete]
-// CHECK:STDOUT:   %Destroy.type: type = facet_type <@Destroy> [concrete]
-// CHECK:STDOUT:   %pattern_type.f6d: type = pattern_type auto [concrete]
-// CHECK:STDOUT:   %Destroy.impl_witness: <witness> = impl_witness @X.%Destroy.impl_witness_table [concrete]
-// CHECK:STDOUT:   %ptr.d17: type = ptr_type %X [concrete]
-// CHECK:STDOUT:   %pattern_type.1c6: type = pattern_type %ptr.d17 [concrete]
-// CHECK:STDOUT:   %X.as.Destroy.impl.Op.type: type = fn_type @X.as.Destroy.impl.Op [concrete]
-// CHECK:STDOUT:   %X.as.Destroy.impl.Op: %X.as.Destroy.impl.Op.type = struct_value () [concrete]
-// CHECK:STDOUT:   %empty_struct_type: type = struct_type {} [concrete]
-// CHECK:STDOUT:   %complete_type.357: <witness> = complete_type_witness %empty_struct_type [concrete]
-// CHECK:STDOUT: }
-// CHECK:STDOUT:
-// CHECK:STDOUT: imports {
-// CHECK:STDOUT:   %Core: <namespace> = namespace file.%Core.import, [concrete] {
-// CHECK:STDOUT:     .Int = %Core.Int
-// CHECK:STDOUT:     .Destroy = %Core.Destroy
-// CHECK:STDOUT:     import Core//prelude
-// CHECK:STDOUT:     import Core//prelude/...
-// CHECK:STDOUT:   }
-// CHECK:STDOUT:   %Core.Int: %Int.type = import_ref Core//prelude/parts/int, Int, loaded [concrete = constants.%Int.generic]
-// CHECK:STDOUT:   %Core.Destroy: type = import_ref Core//prelude/parts/destroy, Destroy, loaded [concrete = constants.%Destroy.type]
-// CHECK:STDOUT: }
-// CHECK:STDOUT:
-// CHECK:STDOUT: file {
-// CHECK:STDOUT:   package: <namespace> = namespace [concrete] {
-// CHECK:STDOUT:     .Core = imports.%Core
-// CHECK:STDOUT:     .I = %I.decl
-// CHECK:STDOUT:     .X = %X.decl
-// CHECK:STDOUT:   }
-// CHECK:STDOUT:   %Core.import = import Core
-// CHECK:STDOUT:   %I.decl: type = interface_decl @I [concrete = constants.%I.type] {} {}
-// CHECK:STDOUT:   impl_decl @i32.as.I.impl [concrete] {} {
-// CHECK:STDOUT:     %int_32.loc17: Core.IntLiteral = int_value 32 [concrete = constants.%int_32]
-// CHECK:STDOUT:     %i32.loc17: type = class_type @Int, @Int(constants.%int_32) [concrete = constants.%i32]
-// CHECK:STDOUT:     %I.ref.loc17: type = name_ref I, file.%I.decl [concrete = constants.%I.type]
-// CHECK:STDOUT:   }
-// CHECK:STDOUT:   %I.impl_witness_table = impl_witness_table (), @i32.as.I.impl [concrete]
-// CHECK:STDOUT:   %I.impl_witness: <witness> = impl_witness %I.impl_witness_table [concrete = constants.%I.impl_witness]
-// CHECK:STDOUT:   %X.decl: type = class_decl @X [concrete = constants.%X] {} {}
-// CHECK:STDOUT:   impl_decl @i32.as.I.impl [concrete] {} {
-// CHECK:STDOUT:     %int_32.loc23: Core.IntLiteral = int_value 32 [concrete = constants.%int_32]
-// CHECK:STDOUT:     %i32.loc23: type = class_type @Int, @Int(constants.%int_32) [concrete = constants.%i32]
-// CHECK:STDOUT:     %I.ref.loc23: type = name_ref I, file.%I.decl [concrete = constants.%I.type]
-// CHECK:STDOUT:   }
-// CHECK:STDOUT: }
-// CHECK:STDOUT:
-// CHECK:STDOUT: interface @I {
-// CHECK:STDOUT:   %Self: %I.type = bind_symbolic_name Self, 0 [symbolic = constants.%Self.826]
-// CHECK:STDOUT:
-// CHECK:STDOUT: !members:
-// CHECK:STDOUT:   .Self = %Self
-// CHECK:STDOUT:   witness = ()
-// CHECK:STDOUT: }
-// CHECK:STDOUT:
-// CHECK:STDOUT: impl @i32.as.I.impl: %i32.loc17 as %I.ref.loc17 {
-// CHECK:STDOUT: !members:
-// CHECK:STDOUT:   witness = file.%I.impl_witness
-// CHECK:STDOUT: }
-// CHECK:STDOUT:
-// CHECK:STDOUT: impl @X.as.Destroy.impl: constants.%X as constants.%Destroy.type {
-// CHECK:STDOUT:   %X.as.Destroy.impl.Op.decl: %X.as.Destroy.impl.Op.type = fn_decl @X.as.Destroy.impl.Op [concrete = constants.%X.as.Destroy.impl.Op] {
-// CHECK:STDOUT:     %self.patt: %pattern_type.1c6 = binding_pattern self [concrete]
-// CHECK:STDOUT:     %self.param_patt: %pattern_type.1c6 = value_param_pattern %self.patt, call_param0 [concrete]
-// CHECK:STDOUT:     %.loc19: %pattern_type.f6d = addr_pattern %self.param_patt [concrete]
-// CHECK:STDOUT:   } {
-// CHECK:STDOUT:     %self.param: %ptr.d17 = value_param call_param0
-// CHECK:STDOUT:     %Self.ref: type = name_ref Self, constants.%X [concrete = constants.%X]
-// CHECK:STDOUT:     %self: %ptr.d17 = bind_name self, %self.param
-// CHECK:STDOUT:   }
-// CHECK:STDOUT:
-// CHECK:STDOUT: !members:
-// CHECK:STDOUT:   .Op = %X.as.Destroy.impl.Op.decl
-// CHECK:STDOUT:   witness = @X.%Destroy.impl_witness
-// CHECK:STDOUT: }
-// CHECK:STDOUT:
-// CHECK:STDOUT: class @X {
-// CHECK:STDOUT:   impl_decl @i32.as.I.impl [concrete] {} {
-// CHECK:STDOUT:     %int_32.loc20: Core.IntLiteral = int_value 32 [concrete = constants.%int_32]
-// CHECK:STDOUT:     %i32.loc20: type = class_type @Int, @Int(constants.%int_32) [concrete = constants.%i32]
-// CHECK:STDOUT:     %I.ref.loc20: type = name_ref I, file.%I.decl [concrete = constants.%I.type]
-// CHECK:STDOUT:   }
-// CHECK:STDOUT:   impl_decl @X.as.Destroy.impl [concrete] {} {}
-// CHECK:STDOUT:   %Destroy.impl_witness_table = impl_witness_table (@X.as.Destroy.impl.%X.as.Destroy.impl.Op.decl), @X.as.Destroy.impl [concrete]
-// CHECK:STDOUT:   %Destroy.impl_witness: <witness> = impl_witness %Destroy.impl_witness_table [concrete = constants.%Destroy.impl_witness]
-// CHECK:STDOUT:   %complete_type: <witness> = complete_type_witness constants.%empty_struct_type [concrete = constants.%complete_type.357]
-// CHECK:STDOUT:   complete_type_witness = %complete_type
-// CHECK:STDOUT:
-// CHECK:STDOUT: !members:
-// CHECK:STDOUT:   .Self = constants.%X
-// CHECK:STDOUT:   .I = <poisoned>
-// CHECK:STDOUT: }
-// CHECK:STDOUT:
-// CHECK:STDOUT: fn @X.as.Destroy.impl.Op(%self.param: %ptr.d17) = "no_op";
-// CHECK:STDOUT:
+// --- fail_todo_redeclaration_reenter_class.carbon
+library "[[@TEST_NAME]]";
+
+interface Z {}
+
+class C;
+
+class C {
+  impl as Z;
+}
+
+// TODO: This should typecheck (see #5366).
+// CHECK:STDERR:        ╭─┤ fail_todo_redeclaration_reenter_class.carbon:[[@LINE+19]]:9
+// CHECK:STDERR: ->     │ impl C.(as Z) {}
+// CHECK:STDERR:        ·         ┳
+// CHECK:STDERR:        ·         ┗━━┫ error: expected expression [ExpectedExpr]
+// CHECK:STDERR:        ╰────
+// CHECK:STDERR:
+// CHECK:STDERR:        ╭─┤ fail_todo_redeclaration_reenter_class.carbon:[[@LINE+13]]:9
+// CHECK:STDERR: ->     │ impl C.(as Z) {}
+// CHECK:STDERR:        ·         ━┳
+// CHECK:STDERR:        ·          ┗━━┫ error: semantics TODO: `handle invalid parse trees in `check``
+// CHECK:STDERR:        ·             ┃        [SemanticsTodo]
+// CHECK:STDERR:        ╰────
+// CHECK:STDERR:
+// CHECK:STDERR:        ╭─┤ fail_todo_redeclaration_reenter_class.carbon:[[@LINE+6]]:14
+// CHECK:STDERR: ->     │ impl C.(as Z) {}
+// CHECK:STDERR:        ·              ┳
+// CHECK:STDERR:        ·              ┗━━┫ error: expected `as` in `impl` declaration [ImplExpectedAs]
+// CHECK:STDERR:        ╰────
+// CHECK:STDERR:
+impl C.(as Z) {}
+
+// --- fail_todo_redeclaration_reenter_class_explicit_self.carbon
+library "[[@TEST_NAME]]";
+
+interface Z {}
+
+class C;
+
+class C {
+  impl Self as Z;
+}
+
+// TODO: This should typecheck (see #5366).
+// CHECK:STDERR:        ╭─┤ fail_todo_redeclaration_reenter_class_explicit_self.carbon:[[@LINE+20]]:9
+// CHECK:STDERR: ->     │ impl C.(Self as Z) {}
+// CHECK:STDERR:        ·         ━━┳━
+// CHECK:STDERR:        ·           ┗━━┫ error: name `Self` not found [NameNotFound]
+// CHECK:STDERR:        ╰────
+// CHECK:STDERR:
+// CHECK:STDERR:        ╭─┤ fail_todo_redeclaration_reenter_class_explicit_self.carbon:[[@LINE+14]]:19
+// CHECK:STDERR: ->     │ impl C.(Self as Z) {}
+// CHECK:STDERR:        ·                   ┳
+// CHECK:STDERR:        ·                   ┗━━┫ error: expected `as` in `impl` declaration
+// CHECK:STDERR:        ·                      ┃        [ImplExpectedAs]
+// CHECK:STDERR:        ╰────
+// CHECK:STDERR:
+// CHECK:STDERR:        ╭─┤ fail_todo_redeclaration_reenter_class_explicit_self.carbon:[[@LINE+7]]:1
+// CHECK:STDERR: ->     │ impl C.(Self as Z) {}
+// CHECK:STDERR:        · ━━━━━━━━━━┳━━━━━━━━━━
+// CHECK:STDERR:        ·           ┗━━┫ error: semantics TODO: `handle invalid parse trees in `check``
+// CHECK:STDERR:        ·              ┃        [SemanticsTodo]
+// CHECK:STDERR:        ╰────
+// CHECK:STDERR:
+impl C.(Self as Z) {}
+
+// --- fail_todo_redeclaration_reenter_class_mixed_self_outside.carbon
+library "[[@TEST_NAME]]";
+
+interface Z {}
+
+class C {
+  impl as Z;
+}
+
+// TODO: This should typecheck (see #5366).
+// CHECK:STDERR:        ╭─┤ fail_todo_redeclaration_reenter_class_mixed_self_outside.carbon:[[@LINE+20]]:9
+// CHECK:STDERR: ->     │ impl C.(Self as Z) {}
+// CHECK:STDERR:        ·         ━━┳━
+// CHECK:STDERR:        ·           ┗━━┫ error: name `Self` not found [NameNotFound]
+// CHECK:STDERR:        ╰────
+// CHECK:STDERR:
+// CHECK:STDERR:        ╭─┤ fail_todo_redeclaration_reenter_class_mixed_self_outside.carbon:[[@LINE+14]]:19
+// CHECK:STDERR: ->     │ impl C.(Self as Z) {}
+// CHECK:STDERR:        ·                   ┳
+// CHECK:STDERR:        ·                   ┗━━┫ error: expected `as` in `impl` declaration
+// CHECK:STDERR:        ·                      ┃        [ImplExpectedAs]
+// CHECK:STDERR:        ╰────
+// CHECK:STDERR:
+// CHECK:STDERR:        ╭─┤ fail_todo_redeclaration_reenter_class_mixed_self_outside.carbon:[[@LINE+7]]:1
+// CHECK:STDERR: ->     │ impl C.(Self as Z) {}
+// CHECK:STDERR:        · ━━━━━━━━━━┳━━━━━━━━━━
+// CHECK:STDERR:        ·           ┗━━┫ error: semantics TODO: `handle invalid parse trees in `check``
+// CHECK:STDERR:        ·              ┃        [SemanticsTodo]
+// CHECK:STDERR:        ╰────
+// CHECK:STDERR:
+impl C.(Self as Z) {}
+
+// --- fail_todo_redeclaration_reenter_class_mixed_self_inside.carbon
+library "[[@TEST_NAME]]";
+
+interface Z {}
+
+class C {
+  impl Self as Z;
+}
+
+// TODO: This should typecheck (see #5366).
+// CHECK:STDERR:        ╭─┤ fail_todo_redeclaration_reenter_class_mixed_self_inside.carbon:[[@LINE+19]]:9
+// CHECK:STDERR: ->     │ impl C.(as Z) {}
+// CHECK:STDERR:        ·         ┳
+// CHECK:STDERR:        ·         ┗━━┫ error: expected expression [ExpectedExpr]
+// CHECK:STDERR:        ╰────
+// CHECK:STDERR:
+// CHECK:STDERR:        ╭─┤ fail_todo_redeclaration_reenter_class_mixed_self_inside.carbon:[[@LINE+13]]:9
+// CHECK:STDERR: ->     │ impl C.(as Z) {}
+// CHECK:STDERR:        ·         ━┳
+// CHECK:STDERR:        ·          ┗━━┫ error: semantics TODO: `handle invalid parse trees in `check``
+// CHECK:STDERR:        ·             ┃        [SemanticsTodo]
+// CHECK:STDERR:        ╰────
+// CHECK:STDERR:
+// CHECK:STDERR:        ╭─┤ fail_todo_redeclaration_reenter_class_mixed_self_inside.carbon:[[@LINE+6]]:14
+// CHECK:STDERR: ->     │ impl C.(as Z) {}
+// CHECK:STDERR:        ·              ┳
+// CHECK:STDERR:        ·              ┗━━┫ error: expected `as` in `impl` declaration [ImplExpectedAs]
+// CHECK:STDERR:        ╰────
+// CHECK:STDERR:
+impl C.(as Z) {}
+
+// --- fail_redeclaration_inside_class_is_separate_impl.carbon
+library "[[@TEST_NAME]]";
+
+interface Z {}
+
+class C;
+impl C as Z;
+
+class C {
+  // CHECK:STDERR:        ╭─┤ fail_redeclaration_inside_class_is_separate_impl.carbon:[[@LINE+12]]:3
+  // CHECK:STDERR: ->     │   impl C as Z {}
+  // CHECK:STDERR:        ·   ┳━━━━━━━━━━━━
+  // CHECK:STDERR:        ·   ┗━━┫ error: found non-final `impl` with the same type structure as another
+  // CHECK:STDERR:        ·      ┃        non-final `impl`
+  // CHECK:STDERR:        ·      ┃        [ImplNonFinalSameTypeStructure]
+  // CHECK:STDERR:        ┆
+  // CHECK:STDERR:        │ impl C as Z {}
+  // CHECK:STDERR:        · ──────┬──────
+  // CHECK:STDERR:        ·       ╰──┤ other `impl` here [ImplNonFinalSameTypeStructureNote]
+  // CHECK:STDERR:        ╰────
+  // CHECK:STDERR:
+  impl C as Z {}
+}
+
+impl C as Z {}
+
+// --- fail_redeclaration_outside_class_is_separate_impl.carbon
+library "[[@TEST_NAME]]";
+
+interface Z {}
+
+class C {
+  impl C as Z {}
+}
+
+// CHECK:STDERR:        ╭─┤ fail_redeclaration_outside_class_is_separate_impl.carbon:[[@LINE+12]]:1
+// CHECK:STDERR:        │   impl C as Z {}
+// CHECK:STDERR:        ·   ──────┬──────
+// CHECK:STDERR:        ·         ╰──┤ other `impl` here [ImplNonFinalSameTypeStructureNote]
+// CHECK:STDERR:        ┆
+// CHECK:STDERR: ->     │ impl C as Z {}
+// CHECK:STDERR:        · ┳━━━━━━━━━━━━
+// CHECK:STDERR:        · ┗━━┫ error: found non-final `impl` with the same type structure as another
+// CHECK:STDERR:        ·    ┃        non-final `impl`
+// CHECK:STDERR:        ·    ┃        [ImplNonFinalSameTypeStructure]
+// CHECK:STDERR:        ╰────
+// CHECK:STDERR:
+impl C as Z {}
+
+// --- fail_redeclaration_in_block_scope_is_separate_impl.carbon
+library "[[@TEST_NAME]]";
+
+interface Z {}
+
+fn F() {
+  musteval fn G() -> auto {
+    class C {}
+    impl C as Z {}
+    return C;
+  }
+  // This is not a redeclaration, since it's in a different scope.
+  // CHECK:STDERR:        ╭─┤ fail_redeclaration_in_block_scope_is_separate_impl.carbon:[[@LINE+12]]:3
+  // CHECK:STDERR:        │     impl C as Z {}
+  // CHECK:STDERR:        ·     ──────┬──────
+  // CHECK:STDERR:        ·           ╰──┤ other `impl` here [ImplNonFinalSameTypeStructureNote]
+  // CHECK:STDERR:        ┆
+  // CHECK:STDERR: ->     │   impl G() as Z {}
+  // CHECK:STDERR:        ·   ┳━━━━━━━━━━━━━━
+  // CHECK:STDERR:        ·   ┗━━┫ error: found non-final `impl` with the same type structure as another
+  // CHECK:STDERR:        ·      ┃        non-final `impl`
+  // CHECK:STDERR:        ·      ┃        [ImplNonFinalSameTypeStructure]
+  // CHECK:STDERR:        ╰────
+  // CHECK:STDERR:
+  impl G() as Z {}
+}
+
+// --- redecl_of_imported_impl.carbon
+library "[[@TEST_NAME]]";
+
+interface Z {}
+class C {}
+impl C as Z {}
+
+// --- fail_redecl_of_imported_impl.impl.carbon
+impl library "[[@TEST_NAME]]";
+
+// CHECK:STDERR:        ╭─┤ fail_redecl_of_imported_impl.impl.carbon:[[@LINE+6]]:1
+// CHECK:STDERR: ->     │ impl C as Z {}
+// CHECK:STDERR:        · ━━━━━━┳━━━━━━
+// CHECK:STDERR:        ·       ┗━━┫ error: redeclaration of imported impl [RedeclImportedImpl]
+// CHECK:STDERR:        ╰────
+// CHECK:STDERR:
+impl C as Z {}
+
+// --- decl_of_imported_impl_in_new_scope.carbon
+library "[[@TEST_NAME]]";
+
+interface Z {}
+class C {}
+impl C as Z {}
+
+// --- fail_decl_of_imported_impl_in_new_scope.impl.carbon
+impl library "[[@TEST_NAME]]";
+
+class D {
+  // This is not treated as a redeclaration since it is in a different scope.
+  // But that means it overlaps fully with the impl from the api file, which is
+  // a separate error.
+
+  // CHECK:STDERR:        ╭─┤ fail_decl_of_imported_impl_in_new_scope.impl.carbon:[[@LINE+13]]:3
+  // CHECK:STDERR: ->     │   impl C as Z {}
+  // CHECK:STDERR:        ·   ┳━━━━━━━━━━━━
+  // CHECK:STDERR:        ·   ┗━━┫ error: found non-final `impl` with the same type structure as another
+  // CHECK:STDERR:        ·      ┃        non-final `impl`
+  // CHECK:STDERR:        ·      ┃        [ImplNonFinalSameTypeStructure]
+  // CHECK:STDERR:        ┆
+  // CHECK:STDERR:        ├─┤ decl_of_imported_impl_in_new_scope.carbon
+  // CHECK:STDERR:        │ impl C as Z {}
+  // CHECK:STDERR:        · ──────┬──────
+  // CHECK:STDERR:        ·       ╰──┤ other `impl` here [ImplNonFinalSameTypeStructureNote]
+  // CHECK:STDERR:        ╰────
+  // CHECK:STDERR:
+  impl C as Z {}
+}
+
+// --- fail_redecl_in_fn_scope.carbon
+library "[[@TEST_NAME]]";
+
+interface Z {}
+
+fn F() {
+  class C {}
+  impl C as Z;
+  // CHECK:STDERR:        ╭─┤ fail_redecl_in_fn_scope.carbon:[[@LINE+14]]:3
+  // CHECK:STDERR: ->     │   impl C as Z {}
+  // CHECK:STDERR:        ·   ┳━━━━━━━━━━━━
+  // CHECK:STDERR:        ·   ┗━━┫ error: impl redeclaration not in a declarative scope; redeclaration is
+  // CHECK:STDERR:        ·      ┃        allowed only in a class or namespace
+  // CHECK:STDERR:        ·      ┃        [ImplDeclInInvalidScope]
+  // CHECK:STDERR:        ╰────
+  // CHECK:STDERR:
+  // CHECK:STDERR:        ╭─┤ fail_redecl_in_fn_scope.carbon:[[@LINE-9]]:3
+  // CHECK:STDERR: ->     │   impl C as Z;
+  // CHECK:STDERR:        ·   ━━━━━━┳━━━━━
+  // CHECK:STDERR:        ·         ┗━━┫ error: impl declared but not defined [ImplMissingDefinition]
+  // CHECK:STDERR:        ╰────
+  // CHECK:STDERR:
+  impl C as Z {}
+}
+
+// --- fail_redecl_in_different_fn_scope.carbon
+library "[[@TEST_NAME]]";
+
+interface Z {}
+class C {}
+
+fn F() {
+  impl C as Z;
+}
+
+fn G() {
+  // CHECK:STDERR:        ╭─┤ fail_redecl_in_different_fn_scope.carbon:[[@LINE+14]]:3
+  // CHECK:STDERR: ->     │   impl C as Z {}
+  // CHECK:STDERR:        ·   ┳━━━━━━━━━━━━
+  // CHECK:STDERR:        ·   ┗━━┫ error: impl redeclaration not in a declarative scope; redeclaration is
+  // CHECK:STDERR:        ·      ┃        allowed only in a class or namespace
+  // CHECK:STDERR:        ·      ┃        [ImplDeclInInvalidScope]
+  // CHECK:STDERR:        ╰────
+  // CHECK:STDERR:
+  // CHECK:STDERR:        ╭─┤ fail_redecl_in_different_fn_scope.carbon:[[@LINE-12]]:3
+  // CHECK:STDERR: ->     │   impl C as Z;
+  // CHECK:STDERR:        ·   ━━━━━━┳━━━━━
+  // CHECK:STDERR:        ·         ┗━━┫ error: impl declared but not defined [ImplMissingDefinition]
+  // CHECK:STDERR:        ╰────
+  // CHECK:STDERR:
+  impl C as Z {}
+}
+
+// --- fail_redecl_in_block_scope.carbon
+library "[[@TEST_NAME]]";
+
+interface Z {}
+
+fn F() {
+  if (true) {
+    class C {}
+    impl C as Z;
+    // CHECK:STDERR:        ╭─┤ fail_redecl_in_block_scope.carbon:[[@LINE+14]]:5
+    // CHECK:STDERR: ->     │     impl C as Z {}
+    // CHECK:STDERR:        ·     ┳━━━━━━━━━━━━
+    // CHECK:STDERR:        ·     ┗━━┫ error: impl redeclaration not in a declarative scope; redeclaration is
+    // CHECK:STDERR:        ·        ┃        allowed only in a class or namespace
+    // CHECK:STDERR:        ·        ┃        [ImplDeclInInvalidScope]
+    // CHECK:STDERR:        ╰────
+    // CHECK:STDERR:
+    // CHECK:STDERR:        ╭─┤ fail_redecl_in_block_scope.carbon:[[@LINE-9]]:5
+    // CHECK:STDERR: ->     │     impl C as Z;
+    // CHECK:STDERR:        ·     ━━━━━━┳━━━━━
+    // CHECK:STDERR:        ·           ┗━━┫ error: impl declared but not defined [ImplMissingDefinition]
+    // CHECK:STDERR:        ╰────
+    // CHECK:STDERR:
+    impl C as Z {}
+  }
+}
+
+// --- fail_redecl_in_different_block_scope.carbon
+library "[[@TEST_NAME]]";
+
+interface Z {}
+class C {}
+
+fn F() {
+  if (true) {
+    impl C as Z;
+  }
+  if (true) {
+    // CHECK:STDERR:        ╭─┤ fail_redecl_in_different_block_scope.carbon:[[@LINE+14]]:5
+    // CHECK:STDERR: ->     │     impl C as Z {}
+    // CHECK:STDERR:        ·     ┳━━━━━━━━━━━━
+    // CHECK:STDERR:        ·     ┗━━┫ error: impl redeclaration not in a declarative scope; redeclaration is
+    // CHECK:STDERR:        ·        ┃        allowed only in a class or namespace
+    // CHECK:STDERR:        ·        ┃        [ImplDeclInInvalidScope]
+    // CHECK:STDERR:        ╰────
+    // CHECK:STDERR:
+    // CHECK:STDERR:        ╭─┤ fail_redecl_in_different_block_scope.carbon:[[@LINE-11]]:5
+    // CHECK:STDERR: ->     │     impl C as Z;
+    // CHECK:STDERR:        ·     ━━━━━━┳━━━━━
+    // CHECK:STDERR:        ·           ┗━━┫ error: impl declared but not defined [ImplMissingDefinition]
+    // CHECK:STDERR:        ╰────
+    // CHECK:STDERR:
+    impl C as Z {}
+  }
+}

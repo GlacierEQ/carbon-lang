@@ -13,10 +13,13 @@
 #include "toolchain/check/merge.h"
 #include "toolchain/check/name_component.h"
 #include "toolchain/check/name_lookup.h"
+#include "toolchain/check/type.h"
 #include "toolchain/check/type_completion.h"
+#include "toolchain/check/unused.h"
 #include "toolchain/diagnostics/diagnostic.h"
 #include "toolchain/sem_ir/ids.h"
 #include "toolchain/sem_ir/name_scope.h"
+#include "toolchain/sem_ir/typed_insts.h"
 
 namespace Carbon::Check {
 
@@ -58,11 +61,14 @@ auto DeclNameStack::MakeUnqualifiedName(SemIR::LocId loc_id,
   return context;
 }
 
-auto DeclNameStack::PushScopeAndStartName() -> void {
+auto DeclNameStack::PushScopeAndStartName(
+    ScopeStack::NonConstantAccess non_constant_access) -> void {
   decl_name_stack_.push_back(MakeEmptyNameContext());
 
   // Create a scope for any parameters introduced in this name.
-  context_->scope_stack().PushForDeclName();
+  context_->scope_stack().PushForDeclName(non_constant_access);
+
+  UpdateAccessContext();
 }
 
 auto DeclNameStack::FinishName(const NameComponent& name) -> NameContext {
@@ -85,11 +91,14 @@ auto DeclNameStack::FinishImplName() -> NameContext {
   return result;
 }
 
-auto DeclNameStack::PopScope() -> void {
+auto DeclNameStack::PopScope(bool check_unused) -> void {
   CARBON_CHECK(decl_name_stack_.back().state == NameContext::State::Finished,
                "Missing call to FinishName before PopScope");
-  context_->scope_stack().PopTo(decl_name_stack_.back().initial_scope_index);
+  context_->scope_stack().PopTo(decl_name_stack_.back().initial_scope_index,
+                                check_unused);
   decl_name_stack_.pop_back();
+
+  UpdateAccessContext();
 }
 
 auto DeclNameStack::Suspend() -> SuspendedName {
@@ -105,6 +114,9 @@ auto DeclNameStack::Suspend() -> SuspendedName {
   CARBON_CHECK(scope_stack.PeekIndex() == scope_index,
                "Scope index {0} does not enclose the current scope {1}",
                scope_index, scope_stack.PeekIndex());
+
+  UpdateAccessContext();
+
   return result;
 }
 
@@ -128,6 +140,8 @@ auto DeclNameStack::Restore(SuspendedName&& sus) -> void {
 
     context_->scope_stack().Restore(std::move(suspended_scope));
   }
+
+  UpdateAccessContext();
 }
 
 auto DeclNameStack::AddName(NameContext name_context, SemIR::InstId target_id,
@@ -137,6 +151,7 @@ auto DeclNameStack::AddName(NameContext name_context, SemIR::InstId target_id,
       return;
 
     case NameContext::State::Unresolved:
+    case NameContext::State::Poisoned:
       if (!name_context.parent_scope_id.has_value()) {
         AddNameToLookup(*context_, name_context.name_id, target_id,
                         name_context.initial_scope_index);
@@ -204,18 +219,50 @@ auto DeclNameStack::LookupOrAddName(NameContext name_context,
   return SemIR::ScopeLookupResult::MakeNotFound();
 }
 
+// Get the name scope and generic to use for associated entities in `scope`.
+// Typically this is None, in which case the input scope should be used, but
+// some entities have a separate generic and inner scope used for associated
+// entities.
+static auto GetAssociatedEntityScope(Context& context,
+                                     const SemIR::NameScope& scope)
+    -> std::pair<SemIR::NameScopeId, SemIR::GenericId> {
+  auto scope_inst = context.insts().Get(scope.inst_id());
+  CARBON_KIND_SWITCH(scope_inst) {
+    case CARBON_KIND(SemIR::InterfaceDecl interface_decl): {
+      const auto& interface =
+          context.interfaces().Get(interface_decl.interface_id);
+      return {interface.scope_with_self_id, interface.generic_with_self_id};
+    }
+    case CARBON_KIND(SemIR::InterfaceWithSelfDecl _): {
+      CARBON_FATAL("Expected InterfaceDecl as qualifier scope");
+    }
+    case CARBON_KIND(SemIR::NamedConstraintDecl _): {
+      // ResolveAsScope() does not allow named constraints as a scope qualifier.
+      CARBON_FATAL(
+          "Did not expect to find named constraint as scope qualifier");
+    }
+    case CARBON_KIND(SemIR::NamedConstraintWithSelfDecl _): {
+      CARBON_FATAL("Expected NamedConstraintDecl as qualifier scope");
+    }
+    default:
+      return {SemIR::NameScopeId::None, SemIR::GenericId::None};
+  }
+}
+
 // Push a scope corresponding to a name qualifier. For example, for
-// `fn Class(T:! type).F(n: i32)` we will push the scope for `Class(T:! type)`
+// `fn Class(T: type).F(n: i32)` we will push the scope for `Class(T: type)`
 // between the scope containing the declaration of `T` and the scope
 // containing the declaration of `n`.
+//
+// Returns the NameScopeId to use as the parent scope of the next name.
 static auto PushNameQualifierScope(Context& context, SemIR::LocId loc_id,
-                                   SemIR::InstId scope_inst_id,
                                    SemIR::NameScopeId scope_id,
                                    SemIR::GenericId generic_id,
-                                   bool has_error = false) -> void {
+                                   bool has_error = false)
+    -> SemIR::NameScopeId {
   // If the qualifier has no parameters, we don't need to keep around a
   // parameter scope.
-  context.scope_stack().PopIfEmpty();
+  context.scope_stack().PopIfEmpty(/*check_unused=*/true);
 
   auto self_specific_id = SemIR::SpecificId::None;
   if (generic_id.has_value()) {
@@ -233,20 +280,35 @@ static auto PushNameQualifierScope(Context& context, SemIR::LocId loc_id,
   // providing the definition.
   StartGenericDecl(context);
 
-  context.scope_stack().PushForEntity(scope_inst_id, scope_id, self_specific_id,
-                                      has_error);
+  const auto& scope = context.name_scopes().Get(scope_id);
+  context.scope_stack().PushForEntity(scope.inst_id(), scope_id,
+                                      self_specific_id, has_error);
 
-  // An interface also introduces its 'Self' parameter into scope, despite it
-  // not being redeclared as part of the qualifier.
-  if (auto interface_decl =
-          context.insts().TryGetAs<SemIR::InterfaceDecl>(scope_inst_id)) {
-    auto& interface = context.interfaces().Get(interface_decl->interface_id);
+  auto [assoc_entity_scope_id, assoc_entity_generic_id] =
+      GetAssociatedEntityScope(context, scope);
+
+  if (assoc_entity_scope_id.has_value()) {
+    const auto& assoc_entity_scope =
+        context.name_scopes().Get(assoc_entity_scope_id);
+    // InterfaceDecl is the only inst that can be a scope qualifier and that has
+    // an associated entity scope, the InterfaceWithSelfDecl.
+    auto interface_decl = context.insts().GetAs<SemIR::InterfaceWithSelfDecl>(
+        assoc_entity_scope.inst_id());
+    auto& interface = context.interfaces().Get(interface_decl.interface_id);
+    // An interface also introduces its 'Self' parameter into the associated
+    // entity scope, despite it not being redeclared as part of the qualifier.
     context.scope_stack().AddCompileTimeBinding();
     context.scope_stack().PushCompileTimeBinding(interface.self_param_id);
+    // Move into the interface-with-self scope.
+    context.scope_stack().PushForEntity(
+        assoc_entity_scope.inst_id(), assoc_entity_scope_id,
+        context.generics().GetSelfSpecific(assoc_entity_generic_id), has_error);
   }
 
   // Enter a parameter scope in case the qualified name itself has parameters.
   context.scope_stack().PushForSameRegion();
+
+  return assoc_entity_scope_id.has_value() ? assoc_entity_scope_id : scope_id;
 }
 
 auto DeclNameStack::ApplyNameQualifier(const NameComponent& name) -> void {
@@ -257,10 +319,10 @@ auto DeclNameStack::ApplyNameQualifier(const NameComponent& name) -> void {
   // Resolve the qualifier as a scope and enter the new scope.
   auto [scope_id, generic_id] = ResolveAsScope(name_context, name);
   if (scope_id.has_value()) {
-    PushNameQualifierScope(*context_, name_context.loc_id,
-                           name_context.resolved_inst_id, scope_id, generic_id,
-                           context_->name_scopes().Get(scope_id).has_error());
-    name_context.parent_scope_id = scope_id;
+    name_context.parent_scope_id = PushNameQualifierScope(
+        *context_, name_context.loc_id, scope_id, generic_id,
+        context_->name_scopes().Get(scope_id).has_error());
+    UpdateAccessContext();
   } else {
     name_context.state = NameContext::State::Error;
   }
@@ -330,14 +392,14 @@ static auto DiagnoseQualifiedDeclInIncompleteClassScope(Context& context,
                                                         SemIR::LocId loc_id,
                                                         SemIR::ClassId class_id)
     -> void {
-  CARBON_DIAGNOSTIC(QualifiedDeclInIncompleteClassScope, Error,
-                    "cannot declare a member of incomplete class {0}",
-                    SemIR::TypeId);
-  auto builder =
-      context.emitter().Build(loc_id, QualifiedDeclInIncompleteClassScope,
-                              context.classes().Get(class_id).self_type_id);
-  NoteIncompleteClass(context, class_id, builder);
-  builder.Emit();
+  DiagnoseIncompleteClass(context, class_id, [&] {
+    CARBON_DIAGNOSTIC(QualifiedDeclInIncompleteClassScope, Error,
+                      "cannot declare a member of incomplete class {0}",
+                      SemIR::TypeId);
+    return context.emitter().Build(
+        loc_id, QualifiedDeclInIncompleteClassScope,
+        context.classes().Get(class_id).self_type_id);
+  });
 }
 
 // Diagnose that a qualified declaration name specifies an undefined interface
@@ -345,13 +407,13 @@ static auto DiagnoseQualifiedDeclInIncompleteClassScope(Context& context,
 static auto DiagnoseQualifiedDeclInUndefinedInterfaceScope(
     Context& context, SemIR::LocId loc_id, SemIR::InterfaceId interface_id,
     SemIR::InstId interface_inst_id) -> void {
-  CARBON_DIAGNOSTIC(QualifiedDeclInUndefinedInterfaceScope, Error,
-                    "cannot declare a member of undefined interface {0}",
-                    InstIdAsType);
-  auto builder = context.emitter().Build(
-      loc_id, QualifiedDeclInUndefinedInterfaceScope, interface_inst_id);
-  NoteIncompleteInterface(context, interface_id, builder);
-  builder.Emit();
+  DiagnoseIncompleteInterface(context, interface_id, [&] {
+    CARBON_DIAGNOSTIC(QualifiedDeclInUndefinedInterfaceScope, Error,
+                      "cannot declare a member of undefined interface {0}",
+                      InstIdAsType);
+    return context.emitter().Build(
+        loc_id, QualifiedDeclInUndefinedInterfaceScope, interface_inst_id);
+  });
 }
 
 // Diagnose that a qualified declaration name specifies a different package as
@@ -362,11 +424,11 @@ static auto DiagnoseQualifiedDeclInImportedPackage(Context& context,
     -> void {
   CARBON_DIAGNOSTIC(QualifiedDeclOutsidePackage, Error,
                     "imported packages cannot be used for declarations");
-  CARBON_DIAGNOSTIC(QualifiedDeclOutsidePackageSource, Note,
-                    "package imported here");
+  CARBON_DIAGNOSTIC_LABEL(QualifiedDeclOutsidePackageSource,
+                          "package imported here");
   context.emitter()
       .Build(use_loc_id, QualifiedDeclOutsidePackage)
-      .Note(import_loc_id, QualifiedDeclOutsidePackageSource)
+      .Attach(import_loc_id, QualifiedDeclOutsidePackageSource)
       .Emit();
 }
 
@@ -378,11 +440,11 @@ static auto DiagnoseQualifiedDeclInNonScope(
   CARBON_DIAGNOSTIC(QualifiedNameInNonScope, Error,
                     "name qualifiers are only allowed for entities that "
                     "provide a scope");
-  CARBON_DIAGNOSTIC(QualifiedNameNonScopeEntity, Note,
-                    "referenced non-scope entity declared here");
+  CARBON_DIAGNOSTIC_LABEL(QualifiedNameNonScopeEntity,
+                          "referenced non-scope entity declared here");
   context.emitter()
       .Build(use_loc_id, QualifiedNameInNonScope)
-      .Note(non_scope_entity_loc_id, QualifiedNameNonScopeEntity)
+      .Attach(non_scope_entity_loc_id, QualifiedNameNonScopeEntity)
       .Emit();
 }
 
@@ -435,7 +497,11 @@ auto DeclNameStack::ResolveAsScope(const NameContext& name_context,
             name_context.resolved_inst_id);
         return InvalidResult;
       }
-      return {interface_info.scope_id, interface_info.generic_id};
+      // The scope and generic of an `I(T: type)` is the outer
+      // interface-without-self. That is the generic where parameters appear.
+      // However when moving to the next qualifier, we need to move to the
+      // interface-with-self for the associated entity name.
+      return {interface_info.scope_without_self_id, interface_info.generic_id};
     }
     case CARBON_KIND(SemIR::Namespace resolved_inst): {
       auto scope_id = resolved_inst.name_scope_id;
@@ -463,6 +529,14 @@ auto DeclNameStack::ResolveAsScope(const NameContext& name_context,
           SemIR::LocId(name_context.resolved_inst_id));
       return InvalidResult;
     }
+  }
+}
+
+auto DeclNameStack::UpdateAccessContext() const -> void {
+  if (decl_name_stack_.empty()) {
+    context_->access_context() = SemIR::NameScopeId::None;
+  } else {
+    context_->access_context() = decl_name_stack_.back().parent_scope_id;
   }
 }
 

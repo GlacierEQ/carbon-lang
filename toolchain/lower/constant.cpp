@@ -6,9 +6,11 @@
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/IR/Constants.h"
+#include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Value.h"
 #include "toolchain/base/kind_switch.h"
 #include "toolchain/lower/file_context.h"
+#include "toolchain/sem_ir/expr_info.h"
 #include "toolchain/sem_ir/inst.h"
 #include "toolchain/sem_ir/typed_insts.h"
 
@@ -34,12 +36,13 @@ class ConstantContext {
   auto GetConstant(SemIR::ConstantId const_id) const -> llvm::Constant* {
     CARBON_CHECK(const_id.is_concrete(), "Unexpected constant ID {0}",
                  const_id);
-    auto inst_id =
-        file_context_->sem_ir().constant_values().GetInstId(const_id);
-    if (inst_id.index > last_lowered_constant_index_) {
-      // This constant hasn't been lowered.
-      return nullptr;
-    }
+    auto inst_id = sem_ir().constant_values().GetInstId(const_id);
+    CARBON_CHECK(sem_ir().insts().GetRawIndex(inst_id) <
+                     sem_ir().insts().GetRawIndex(current_constant_inst_id_),
+                 "Accessed constants out of order: {0} {1} uses {2} {3}",
+                 current_constant_inst_id_,
+                 sem_ir().insts().Get(current_constant_inst_id_), inst_id,
+                 sem_ir().insts().Get(inst_id));
     return constants_->Get(inst_id);
   }
 
@@ -49,9 +52,9 @@ class ConstantContext {
     return nullptr;
   }
 
-  // Gets the value to use for an integer literal.
-  auto GetIntLiteralAsValue() const -> llvm::Constant* {
-    return file_context_->GetIntLiteralAsValue();
+  // Gets the value to use for a literal.
+  auto GetLiteralAsValue() const -> llvm::Constant* {
+    return file_context_->GetLiteralAsValue();
   }
 
   // Gets a callable's function. Returns nullptr for a builtin.
@@ -60,7 +63,7 @@ class ConstantContext {
   }
 
   auto GetVtable(SemIR::VtableId vtable_id, SemIR::SpecificId specific_id)
-      -> llvm::GlobalVariable* {
+      -> llvm::Constant* {
     return file_context_->GetVtable(vtable_id, specific_id);
   }
 
@@ -79,10 +82,15 @@ class ConstantContext {
     return file_context_->BuildGlobalVariableDecl(inst);
   }
 
-  // Sets the index of the constant we most recently lowered. This is used to
+  // Sets the InstId of the constant we're currently lowering. This is used to
   // check we don't look at constants that we've not lowered yet.
-  auto SetLastLoweredConstantIndex(int32_t index) -> void {
-    last_lowered_constant_index_ = index;
+  auto SetCurrentConstantInstId(SemIR::InstId inst_id) -> void {
+    CARBON_CHECK(
+        !current_constant_inst_id_.has_value() ||
+            sem_ir().insts().GetRawIndex(inst_id) >
+                sem_ir().insts().GetRawIndex(current_constant_inst_id_),
+        "Visited constants out of order");
+    current_constant_inst_id_ = inst_id;
   }
 
   auto llvm_context() const -> llvm::LLVMContext& {
@@ -92,12 +100,43 @@ class ConstantContext {
     return file_context_->llvm_module();
   }
   auto sem_ir() const -> const SemIR::File& { return file_context_->sem_ir(); }
+  auto inst_namer() const -> const SemIR::InstNamer* {
+    return file_context_->inst_namer();
+  }
 
  private:
   FileContext* file_context_;
   const FileContext::LoweredConstantStore* constants_;
-  int32_t last_lowered_constant_index_ = -1;
+  SemIR::InstId current_constant_inst_id_ = SemIR::InstId::None;
 };
+
+// Get the element type at a given index from a struct.
+static auto GetElementType(llvm::StructType* struct_type, int index)
+    -> llvm::Type* {
+  return struct_type->getElementType(index);
+}
+
+// Get the element type from an array.
+static auto GetElementType(llvm::ArrayType* array_type, int /*index*/)
+    -> llvm::Type* {
+  return array_type->getElementType();
+}
+
+// Add padding if necessary to convert the given constant to the specified,
+// possibly-padded LLVM type. The type of the constant will either already be
+// `llvm_type`, or will be a tail-padded type `<{llvm_type, [i8 x N]}>`.
+static auto PadToType(llvm::Constant* constant, llvm::Type* llvm_type)
+    -> llvm::Constant* {
+  if (constant->getType() == llvm_type) {
+    return constant;
+  }
+  auto* padded = cast<llvm::StructType>(llvm_type);
+  CARBON_CHECK(padded->getNumElements() == 2 &&
+                   padded->getElementType(0) == constant->getType(),
+               "Unexpected type {0} for constant {1}", *llvm_type, *constant);
+  return llvm::ConstantStruct::get(
+      padded, constant, llvm::PoisonValue::get(padded->getElementType(1)));
+}
 
 // Emits an aggregate constant of LLVM type `Type` whose elements are the
 // contents of `refs_id`.
@@ -108,8 +147,13 @@ static auto EmitAggregateConstant(ConstantContext& context,
   auto refs = context.sem_ir().inst_blocks().Get(refs_id);
   llvm::SmallVector<llvm::Constant*> elements;
   elements.reserve(refs.size());
-  for (auto ref : refs) {
-    elements.push_back(context.GetConstant(ref));
+  for (auto [i, ref] : llvm::enumerate(refs)) {
+    if (auto* constant = context.GetConstant(ref)) {
+      auto* elem_type = GetElementType(llvm_type, i);
+      elements.push_back(PadToType(constant, elem_type));
+    } else {
+      return nullptr;
+    }
   }
 
   return ConstantType::get(llvm_type, elements);
@@ -138,15 +182,14 @@ static auto EmitAsConstant(ConstantContext& context, SemIR::TupleValue inst)
     -> llvm::Constant* {
   // TODO: Add an ArrayValue instruction and stop using TupleValues to represent
   // array constants.
-  if (context.sem_ir().types().Is<SemIR::ArrayType>(inst.type_id)) {
-    return EmitAggregateConstant<llvm::ConstantArray>(
-        context, inst.elements_id,
-        cast<llvm::ArrayType>(context.GetType(inst.type_id)));
+  auto* llvm_type = context.GetType(inst.type_id);
+  if (auto* array_type = dyn_cast<llvm::ArrayType>(llvm_type)) {
+    return EmitAggregateConstant<llvm::ConstantArray>(context, inst.elements_id,
+                                                      array_type);
   }
 
   return EmitAggregateConstant<llvm::ConstantStruct>(
-      context, inst.elements_id,
-      cast<llvm::StructType>(context.GetType(inst.type_id)));
+      context, inst.elements_id, cast<llvm::StructType>(llvm_type));
 }
 
 static auto EmitAsConstant(ConstantContext& context, SemIR::AddrOf inst)
@@ -154,6 +197,11 @@ static auto EmitAsConstant(ConstantContext& context, SemIR::AddrOf inst)
   // A constant reference expression is lowered as a pointer, so `AddrOf` is a
   // no-op.
   return context.GetConstant(inst.lvalue_id);
+}
+
+static auto EmitAsConstant(ConstantContext& context,
+                           SemIR::CppAddrOfFunction inst) -> llvm::Constant* {
+  return context.GetFunction(inst.function_id);
 }
 
 static auto EmitAsConstant(ConstantContext& context, SemIR::VtablePtr inst)
@@ -164,6 +212,9 @@ static auto EmitAsConstant(ConstantContext& context, SemIR::VtablePtr inst)
 static auto EmitAsConstant(ConstantContext& context,
                            SemIR::AnyAggregateAccess inst) -> llvm::Constant* {
   auto* aggr_addr = context.GetConstant(inst.aggregate_id);
+  if (!aggr_addr) {
+    return nullptr;
+  }
   auto* aggr_type = context.GetType(
       context.sem_ir().insts().Get(inst.aggregate_id).type_id());
 
@@ -176,8 +227,9 @@ static auto EmitAsConstant(ConstantContext& context,
   };
   auto no_wrap_flags =
       llvm::GEPNoWrapFlags::inBounds() | llvm::GEPNoWrapFlags::noUnsignedWrap();
-  return llvm::ConstantExpr::getGetElementPtr(aggr_type, aggr_addr, indexes,
-                                              no_wrap_flags);
+  return llvm::ConstantExpr::getGetElementPtr(
+      context.llvm_module().getDataLayout(), aggr_type, aggr_addr, indexes,
+      no_wrap_flags);
 }
 
 template <typename InstT>
@@ -215,8 +267,7 @@ static auto EmitAsConstant(ConstantContext& context, SemIR::BoundMethod inst)
 static auto EmitAsConstant(ConstantContext& context,
                            SemIR::CharLiteralValue /*inst*/)
     -> llvm::Constant* {
-  return llvm::ConstantStruct::get(
-      llvm::StructType::get(context.llvm_context()));
+  return context.GetLiteralAsValue();
 }
 
 static auto EmitAsConstant(ConstantContext& context,
@@ -224,9 +275,21 @@ static auto EmitAsConstant(ConstantContext& context,
   return context.GetUnusedConstant(inst.type_id);
 }
 
+static auto EmitAsConstant(ConstantContext& context,
+                           SemIR::CppOverloadSetValue /*inst*/)
+    -> llvm::Constant* {
+  return context.GetLiteralAsValue();
+}
+
 static auto EmitAsConstant(ConstantContext& context, SemIR::FieldDecl inst)
     -> llvm::Constant* {
   return context.GetUnusedConstant(inst.type_id);
+}
+
+static auto EmitAsConstant(ConstantContext& context,
+                           SemIR::FloatLiteralValue /*inst*/)
+    -> llvm::Constant* {
+  return context.GetLiteralAsValue();
 }
 
 static auto EmitAsConstant(ConstantContext& context, SemIR::FloatValue inst)
@@ -243,9 +306,9 @@ static auto EmitAsConstant(ConstantContext& context, SemIR::IntValue inst)
   // represented as an LLVM integer type.
   auto* int_type = dyn_cast<llvm::IntegerType>(type);
   if (!int_type) {
-    auto* int_literal_value = context.GetIntLiteralAsValue();
-    CARBON_CHECK(int_literal_value->getType() == type);
-    return int_literal_value;
+    auto* literal_value = context.GetLiteralAsValue();
+    CARBON_CHECK(literal_value->getType() == type);
+    return literal_value;
   }
 
   int bit_width = int_type->getBitWidth();
@@ -263,13 +326,44 @@ static auto EmitAsConstant(ConstantContext& context,
   return context.GetUnusedConstant(inst.type_id);
 }
 
-static auto EmitAsConstant(ConstantContext& /*context*/,
-                           SemIR::StringLiteral inst) -> llvm::Constant* {
-  CARBON_FATAL("TODO: Add support: {0}", inst);
+static auto EmitAsConstant(ConstantContext& context, SemIR::StringLiteral inst)
+    -> llvm::Constant* {
+  return llvm::IRBuilder<>(context.llvm_module())
+      .CreateGlobalString(
+          context.sem_ir().string_literal_values().Get(inst.string_literal_id),
+          /*Name=*/"", /*AddressSpace=*/0, &context.llvm_module());
+}
+
+static auto EmitAsConstant(ConstantContext& context, SemIR::Temporary inst)
+    -> llvm::Constant* {
+  auto* const_value = context.GetConstant(inst.init_id);
+
+  llvm::StringRef const_name;
+  if (context.inst_namer()) {
+    const_name = context.inst_namer()->GetUnscopedNameFor(inst.init_id);
+  }
+  if (const_name.empty()) {
+    const_name = "const";
+  }
+
+  auto* global_variable = new llvm::GlobalVariable(
+      context.llvm_module(), context.GetType(inst.type_id),
+      /*isConstant=*/true, llvm::GlobalVariable::InternalLinkage, const_value,
+      const_name);
+  return global_variable;
+}
+
+static auto EmitAsConstant(ConstantContext& context,
+                           SemIR::UninitializedValue inst) -> llvm::Constant* {
+  return llvm::PoisonValue::get(context.GetType(inst.type_id));
 }
 
 static auto EmitAsConstant(ConstantContext& context, SemIR::VarStorage inst)
     -> llvm::Constant* {
+  if (!inst.pattern_id.has_value()) {
+    // This constant is a placeholder and should not be used by lowering.
+    return nullptr;
+  }
   // Create the corresponding global variable declaration.
   return context.BuildGlobalVariableDecl(inst);
 }
@@ -284,7 +378,9 @@ static auto MaybeEmitAsConstant(ConstantContext& context, InstT inst)
                 InstT::Kind.constant_kind() ==
                     SemIR::InstConstantKind::Indirect ||
                 InstT::Kind.constant_kind() ==
-                    SemIR::InstConstantKind::SymbolicOnly) {
+                    SemIR::InstConstantKind::SymbolicOnly ||
+                InstT::Kind.constant_kind() ==
+                    SemIR::InstConstantKind::TemplateOnly) {
     CARBON_FATAL("Unexpected constant instruction kind {0}", inst);
   } else if constexpr (!InstT::Kind.is_lowered()) {
     // This instruction has a constant value, but that constant value will never
@@ -298,7 +394,6 @@ static auto MaybeEmitAsConstant(ConstantContext& context, InstT inst)
   }
 }
 
-// NOLINTNEXTLINE(readability-function-size): Macro-generated.
 auto LowerConstants(FileContext& file_context,
                     FileContext::LoweredConstantStore& constants) -> void {
   ConstantContext context(file_context, &constants);
@@ -319,11 +414,15 @@ auto LowerConstants(FileContext& file_context,
 
     auto inst = file_context.sem_ir().insts().Get(inst_id);
     if (inst.type_id().has_value() &&
-        !file_context.sem_ir().types().IsComplete(inst.type_id())) {
-      // If a constant doesn't have a complete type, that means we imported it
-      // but didn't actually use it.
+        !file_context.sem_ir().types().IsComplete(inst.type_id()) &&
+        !IsRefCategory(SemIR::GetExprCategory(context.sem_ir(), inst_id))) {
+      // If a non-reference constant doesn't have a complete type, that means we
+      // imported it but didn't actually use it.
       continue;
     }
+
+    context.SetCurrentConstantInstId(inst_id);
+
     llvm::Constant* value = nullptr;
     CARBON_KIND_SWITCH(inst) {
 #define CARBON_SEM_IR_INST_KIND(Name)                 \
@@ -335,7 +434,6 @@ auto LowerConstants(FileContext& file_context,
     }
 
     constants.Set(inst_id, value);
-    context.SetLastLoweredConstantIndex(inst_id.index);
   }
 }
 

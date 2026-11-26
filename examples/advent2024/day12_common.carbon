@@ -7,22 +7,23 @@
 library "day12_common";
 
 import Core library "io";
-import Core library "range";
 import library "io_utils";
 
 class Map {
+  impl as Core.UnformedInit {}
+
   fn Read() -> Map {
     returned var me: Self;
     for (y: i32 in Core.Range(140)) {
       for (x: i32 in Core.Range(140)) {
-        me.kind[x][y] = ReadChar();
+        me.kind[x][y] = ReadChar() as i32;
       }
       SkipNewline();
     }
     return var;
   }
 
-  fn At[self: Self](x: i32, y: i32) -> i32 {
+  fn At(self, x: i32, y: i32) -> i32 {
     return if x < 0 or x >= 140 or y < 0 or y >= 140
            then -1
            else self.kind[x][y];
@@ -32,6 +33,8 @@ class Map {
 }
 
 class DisjointSetForest {
+  impl as Core.UnformedInit {}
+
   fn Make() -> DisjointSetForest {
     returned var me: Self;
     for (i: i32 in Core.Range(140 * 140)) {
@@ -42,40 +45,40 @@ class DisjointSetForest {
     return var;
   }
 
-  fn Lookup[addr self: Self*](a: i32) -> i32 {
-    let next: i32 = self->nodes[a].next;
+  fn Lookup(ref self, a: i32) -> i32 {
+    let next: i32 = self.nodes[a].next;
     if (next == a) {
       return next;
     }
-    let resolved: i32 = self->Lookup(next);
-    self->nodes[a].next = resolved;
+    let resolved: i32 = self.Lookup(next);
+    self.nodes[a].next = resolved;
     return resolved;
   }
 
-  fn Unions[self: Self](canon_a: i32) -> i32 {
+  fn Unions(self, canon_a: i32) -> i32 {
     return self.nodes[canon_a].unions;
   }
 
-  fn Weight[self: Self](canon_a: i32) -> i32 {
+  fn Weight(self, canon_a: i32) -> i32 {
     return self.nodes[canon_a].weight;
   }
 
-  fn Union[addr self: Self*](a: i32, b: i32) {
-    let canon_b: i32 = self->Lookup(b);
-    self->Set(a, canon_b);
-    ++self->nodes[canon_b].unions;
+  fn Union(ref self, a: i32, b: i32) {
+    let canon_b: i32 = self.Lookup(b);
+    self.Set(a, canon_b);
+    ++self.nodes[canon_b].unions;
   }
 
-  private fn Set[addr self: Self*](a: i32, canon_b: i32) {
-    let next: i32 = self->nodes[a].next;
-    self->nodes[a].next = canon_b;
+  private fn Set(ref self, a: i32, canon_b: i32) {
+    let next: i32 = self.nodes[a].next;
+    self.nodes[a].next = canon_b;
     if (next == a) {
       if (a != canon_b) {
-        self->nodes[canon_b].weight += self->nodes[a].weight;
-        self->nodes[canon_b].unions += self->nodes[a].unions;
+        self.nodes[canon_b].weight += self.nodes[a].weight;
+        self.nodes[canon_b].unions += self.nodes[a].unions;
       }
     } else {
-      self->Set(next, canon_b);
+      self.Set(next, canon_b);
     }
   }
 

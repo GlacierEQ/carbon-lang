@@ -23,9 +23,15 @@ static auto GetSpecialName(NameId name_id, bool for_ir) -> llvm::StringRef {
       return "discriminant";
     case NameId::SpecialNameId::Core:
       return "Core";
-    case NameId::SpecialNameId::Destroy:
-      return "destroy";
-    case NameId::SpecialNameId::PackageNamespace:
+    case NameId::SpecialNameId::Cpp:
+      return "Cpp";
+    case NameId::SpecialNameId::CppDestructor:
+      return for_ir ? "cpp_destructor" : "<C++ destructor>";
+    case NameId::SpecialNameId::CppOperator:
+      return for_ir ? "cpp_operator" : "<C++ operator>";
+    case NameId::SpecialNameId::MainPackage:
+      return "Main";
+    case NameId::SpecialNameId::PackageKeyword:
       return "package";
     case NameId::SpecialNameId::PeriodSelf:
       return ".Self";
@@ -59,6 +65,15 @@ auto NameStoreWrapper::GetIRBaseName(NameId name_id) const -> llvm::StringRef {
     return *string_name;
   }
   return GetSpecialName(name_id, /*for_ir=*/true);
+}
+
+auto NameStoreWrapper::OutputYaml() const -> Yaml::OutputMapping {
+  return Yaml::OutputMapping([&](Yaml::OutputMapping::Map map) {
+    for (auto [identifier_id, value] : identifiers_->enumerate()) {
+      map.Add(PrintToString(NameId{identifier_id.index}),
+              Yaml::OutputScalar(value));
+    }
+  });
 }
 
 }  // namespace Carbon::SemIR

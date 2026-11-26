@@ -11,6 +11,8 @@
 #include "toolchain/sem_ir/copy_on_write_block.h"
 #include "toolchain/sem_ir/ids.h"
 #include "toolchain/sem_ir/inst.h"
+#include "toolchain/sem_ir/specific_named_constraint.h"
+#include "toolchain/sem_ir/typed_insts.h"
 
 namespace Carbon::Check {
 
@@ -19,11 +21,33 @@ auto SubstInstCallbacks::RebuildType(SemIR::TypeInstId type_inst_id) const
   return context().types().GetTypeIdForTypeInstId(type_inst_id);
 }
 
+auto SubstInstCallbacks::RebuildSpecific(SemIR::SpecificId orig_specific_id,
+                                         SemIR::InstBlockId args_id)
+    -> SemIR::SpecificId {
+  // TODO: We do not resolve specifics formed from Subst, so we can't call
+  // MakeSpecific here.
+  const auto& orig_specific = context().specifics().Get(orig_specific_id);
+  if (args_id == orig_specific.args_id) {
+    // If the args didn't change, avoid constructing an `identified` specific
+    // even during identify.
+    return orig_specific_id;
+  }
+  // When modifying a non-`identified` specific during identify, mark the new
+  // specific as `identified` too. If modifying an `identified` specific outside
+  // of identify, it may contain `IdentifiedWitness` insts so the new specific
+  // must keep the `identified` marker.
+  bool identified = context().eval_impl_lookup_to_identified_witness() ||
+                    orig_specific.identified;
+  return context().specifics().GetOrAdd(orig_specific.generic_id, args_id,
+                                        identified);
+}
+
 auto SubstInstCallbacks::RebuildNewInst(SemIR::LocId loc_id,
                                         SemIR::Inst new_inst) const
     -> SemIR::InstId {
-  auto const_id = EvalOrAddInst(
-      context(), SemIR::LocIdAndInst::UncheckedLoc(loc_id, new_inst));
+  auto const_id =
+      EvalOrAddInst(context(), SemIR::LocIdAndInst::RuntimeVerified(
+                                   context().sem_ir(), loc_id, new_inst));
   CARBON_CHECK(const_id.has_value(),
                "Substitution into constant produced non-constant");
   CARBON_CHECK(const_id.is_constant(),
@@ -38,15 +62,20 @@ struct WorklistItem {
   // The instruction that we are substituting into.
   SemIR::InstId inst_id;
   // Whether the operands of this instruction have been added to the worklist.
-  bool is_expanded : 1;
+  // The flag bit-fields use `unsigned` (matching `int`'s 32-bit storage unit)
+  // so MSVC ABI packs all four bit-fields into one word.
+  unsigned is_expanded : 1;
   // Whether the instruction was subst'd and re-added to the worklist.
-  bool is_repeated : 1;
+  unsigned is_repeated : 1;
+  // Whether the inst should skip being subst'd.
+  unsigned skip : 1;
   // The index of the worklist item to process after we finish updating this
   // one. For the final child of an instruction, this is the parent. For any
   // other child, this is the index of the next child of the parent. For the
   // root, this is -1.
-  int next_index : 31;
+  int next_index : 29;
 };
+static_assert(sizeof(WorklistItem) == 8, "Unexpected WorklistItem size");
 
 // A list of instructions that we're currently in the process of substituting
 // into. For details of the algorithm used here, see `SubstConstant`.
@@ -56,6 +85,7 @@ class Worklist {
     worklist_.push_back({.inst_id = root_id,
                          .is_expanded = false,
                          .is_repeated = false,
+                         .skip = false,
                          .next_index = -1});
   }
 
@@ -63,11 +93,12 @@ class Worklist {
   auto size() -> int { return worklist_.size(); }
   auto back() -> WorklistItem& { return worklist_.back(); }
 
-  auto Push(SemIR::InstId inst_id) -> void {
+  auto Push(SemIR::InstId inst_id, bool skip = false) -> void {
     CARBON_CHECK(inst_id.has_value());
     worklist_.push_back({.inst_id = inst_id,
                          .is_expanded = false,
                          .is_repeated = false,
+                         .skip = skip,
                          .next_index = static_cast<int>(worklist_.size() + 1)});
     CARBON_CHECK(worklist_.back().next_index > 0, "Constant too large.");
   }
@@ -84,7 +115,7 @@ class Worklist {
 
 // Pushes the specified operand onto the worklist.
 static auto PushOperand(Context& context, Worklist& worklist,
-                        SemIR::Inst::ArgAndKind arg) -> void {
+                        SemIR::IdAndKind arg) -> void {
   auto push_block = [&](SemIR::InstBlockId block_id) {
     for (auto inst_id :
          context.inst_blocks().Get(SemIR::InstBlockId(block_id))) {
@@ -130,15 +161,31 @@ static auto PushOperand(Context& context, Worklist& worklist,
       push_specific(interface.specific_id);
       break;
     }
-    case CARBON_KIND(SemIR::FacetTypeId facet_type_id): {
-      const auto& facet_type_info = context.facet_types().Get(facet_type_id);
-      for (auto interface : facet_type_info.extend_constraints) {
-        push_specific(interface.specific_id);
+    case CARBON_KIND(SemIR::DeclaredFacetTypeId declared_facet_type_id): {
+      const auto& declared_facet_type =
+          context.declared_facet_types().Get(declared_facet_type_id);
+      for (auto extends : declared_facet_type.extend_constraints) {
+        push_specific(extends.specific_id);
       }
-      for (auto interface : facet_type_info.self_impls_constraints) {
-        push_specific(interface.specific_id);
+      for (auto impls : declared_facet_type.self_impls_constraints) {
+        push_specific(impls.specific_id);
       }
-      for (auto rewrite : facet_type_info.rewrite_constraints) {
+      for (auto extends : declared_facet_type.extend_named_constraints) {
+        push_specific(extends.specific_id);
+      }
+      for (auto impls : declared_facet_type.self_impls_named_constraints) {
+        push_specific(impls.specific_id);
+      }
+      for (const auto& type_impls : declared_facet_type.type_impls_interfaces) {
+        worklist.Push(type_impls.self_type);
+        push_specific(type_impls.specific_interface.specific_id);
+      }
+      for (const auto& type_impls :
+           declared_facet_type.type_impls_named_constraints) {
+        worklist.Push(type_impls.self_type);
+        push_specific(type_impls.specific_named_constraint.specific_id);
+      }
+      for (auto rewrite : declared_facet_type.rewrite_constraints) {
         worklist.Push(rewrite.lhs_id);
         worklist.Push(rewrite.rhs_id);
       }
@@ -153,10 +200,10 @@ static auto PushOperand(Context& context, Worklist& worklist,
 // Converts the operands of this instruction into `InstId`s and pushes them onto
 // the worklist.
 static auto ExpandOperands(Context& context, Worklist& worklist,
-                           SemIR::InstId inst_id) -> void {
+                           SemIR::InstId inst_id, bool skip_type) -> void {
   auto inst = context.insts().Get(inst_id);
   if (inst.type_id().has_value()) {
-    worklist.Push(context.types().GetInstId(inst.type_id()));
+    worklist.Push(context.types().GetTypeInstId(inst.type_id()), skip_type);
   }
   PushOperand(context, worklist, inst.arg0_and_kind());
   PushOperand(context, worklist, inst.arg1_and_kind());
@@ -164,7 +211,8 @@ static auto ExpandOperands(Context& context, Worklist& worklist,
 
 // Pops the specified operand from the worklist and returns it.
 static auto PopOperand(Context& context, Worklist& worklist,
-                       SemIR::Inst::ArgAndKind arg) -> int32_t {
+                       SemIR::IdAndKind arg, SubstInstCallbacks& callbacks)
+    -> int32_t {
   auto pop_block_id = [&](SemIR::InstBlockId old_inst_block_id) {
     auto size = context.inst_blocks().Get(old_inst_block_id).size();
     SemIR::CopyOnWriteInstBlock new_inst_block(&context.sem_ir(),
@@ -181,7 +229,7 @@ static auto PopOperand(Context& context, Worklist& worklist,
     }
     auto& specific = context.specifics().Get(specific_id);
     auto args_id = pop_block_id(specific.args_id);
-    return context.specifics().GetOrAdd(specific.generic_id, args_id);
+    return callbacks.RebuildSpecific(specific_id, args_id);
   };
 
   CARBON_KIND_SWITCH(arg) {
@@ -225,44 +273,97 @@ static auto PopOperand(Context& context, Worklist& worklist,
           })
           .index;
     }
-    case CARBON_KIND(SemIR::FacetTypeId facet_type_id): {
-      const auto& old_facet_type_info =
-          context.facet_types().Get(facet_type_id);
-      SemIR::FacetTypeInfo new_facet_type_info;
+    case CARBON_KIND(SemIR::DeclaredFacetTypeId declared_facet_type_id): {
+      const auto& old_declared_facet_type =
+          context.declared_facet_types().Get(declared_facet_type_id);
+      SemIR::DeclaredFacetType new_declared_facet_type = {
+          .other_requirements = old_declared_facet_type.other_requirements};
       // Since these were added to a stack, we get them back in reverse order.
-      new_facet_type_info.rewrite_constraints.resize(
-          old_facet_type_info.rewrite_constraints.size(),
-          SemIR::FacetTypeInfo::RewriteConstraint::None);
+      new_declared_facet_type.rewrite_constraints.resize(
+          old_declared_facet_type.rewrite_constraints.size(),
+          SemIR::DeclaredFacetType::RewriteConstraint::None);
       for (auto& new_constraint :
-           llvm::reverse(new_facet_type_info.rewrite_constraints)) {
+           llvm::reverse(new_declared_facet_type.rewrite_constraints)) {
         auto rhs_id = worklist.Pop();
         auto lhs_id = worklist.Pop();
         new_constraint = {.lhs_id = lhs_id, .rhs_id = rhs_id};
       }
-      new_facet_type_info.self_impls_constraints.resize(
-          old_facet_type_info.self_impls_constraints.size(),
-          SemIR::SpecificInterface::None);
-      for (auto [old_constraint, new_constraint] : llvm::reverse(
-               llvm::zip(old_facet_type_info.self_impls_constraints,
-                         new_facet_type_info.self_impls_constraints))) {
+      new_declared_facet_type.type_impls_named_constraints.resize(
+          old_declared_facet_type.type_impls_named_constraints.size(),
+          {SemIR::InstId::None, SemIR::SpecificNamedConstraint::None});
+      for (auto [old_type_impls, new_type_impls] :
+           llvm::reverse(llvm::zip_equal(
+               old_declared_facet_type.type_impls_named_constraints,
+               new_declared_facet_type.type_impls_named_constraints))) {
+        auto specific_id =
+            pop_specific(old_type_impls.specific_named_constraint.specific_id);
+        auto self_type = worklist.Pop();
+        new_type_impls = {
+            .self_type = self_type,
+            .specific_named_constraint = {
+                old_type_impls.specific_named_constraint.named_constraint_id,
+                specific_id}};
+      }
+      new_declared_facet_type.type_impls_interfaces.resize(
+          old_declared_facet_type.type_impls_interfaces.size(),
+          {SemIR::InstId::None, SemIR::SpecificInterface::None});
+      for (auto [old_type_impls, new_type_impls] :
+           llvm::reverse(llvm::zip_equal(
+               old_declared_facet_type.type_impls_interfaces,
+               new_declared_facet_type.type_impls_interfaces))) {
+        auto specific_id =
+            pop_specific(old_type_impls.specific_interface.specific_id);
+        auto self_type = worklist.Pop();
+        new_type_impls = {
+            .self_type = self_type,
+            .specific_interface = {
+                old_type_impls.specific_interface.interface_id, specific_id}};
+      }
+      new_declared_facet_type.self_impls_named_constraints.resize(
+          old_declared_facet_type.self_impls_named_constraints.size(),
+          SemIR::SpecificNamedConstraint::None);
+      for (auto [old_constraint, new_constraint] :
+           llvm::reverse(llvm::zip_equal(
+               old_declared_facet_type.self_impls_named_constraints,
+               new_declared_facet_type.self_impls_named_constraints))) {
         new_constraint = {
-            .interface_id = old_constraint.interface_id,
+            .named_constraint_id = old_constraint.named_constraint_id,
             .specific_id = pop_specific(old_constraint.specific_id)};
       }
-      new_facet_type_info.extend_constraints.resize(
-          old_facet_type_info.extend_constraints.size(),
+      new_declared_facet_type.extend_named_constraints.resize(
+          old_declared_facet_type.extend_named_constraints.size(),
+          SemIR::SpecificNamedConstraint::None);
+      for (auto [old_constraint, new_constraint] :
+           llvm::reverse(llvm::zip_equal(
+               old_declared_facet_type.extend_named_constraints,
+               new_declared_facet_type.extend_named_constraints))) {
+        new_constraint = {
+            .named_constraint_id = old_constraint.named_constraint_id,
+            .specific_id = pop_specific(old_constraint.specific_id)};
+      }
+      new_declared_facet_type.self_impls_constraints.resize(
+          old_declared_facet_type.self_impls_constraints.size(),
           SemIR::SpecificInterface::None);
       for (auto [old_constraint, new_constraint] :
-           llvm::reverse(llvm::zip(old_facet_type_info.extend_constraints,
-                                   new_facet_type_info.extend_constraints))) {
+           llvm::reverse(llvm::zip_equal(
+               old_declared_facet_type.self_impls_constraints,
+               new_declared_facet_type.self_impls_constraints))) {
         new_constraint = {
             .interface_id = old_constraint.interface_id,
             .specific_id = pop_specific(old_constraint.specific_id)};
       }
-      new_facet_type_info.other_requirements =
-          old_facet_type_info.other_requirements;
-      new_facet_type_info.Canonicalize();
-      return context.facet_types().Add(new_facet_type_info).index;
+      new_declared_facet_type.extend_constraints.resize(
+          old_declared_facet_type.extend_constraints.size(),
+          SemIR::SpecificInterface::None);
+      for (auto [old_constraint, new_constraint] : llvm::reverse(
+               llvm::zip_equal(old_declared_facet_type.extend_constraints,
+                               new_declared_facet_type.extend_constraints))) {
+        new_constraint = {
+            .interface_id = old_constraint.interface_id,
+            .specific_id = pop_specific(old_constraint.specific_id)};
+      }
+      new_declared_facet_type.Canonicalize();
+      return context.declared_facet_types().Add(new_declared_facet_type).index;
     }
     default:
       return arg.value();
@@ -276,8 +377,8 @@ static auto Rebuild(Context& context, Worklist& worklist, SemIR::InstId inst_id,
   auto inst = context.insts().Get(inst_id);
 
   // Note that we pop in reverse order because we pushed them in forwards order.
-  int32_t arg1 = PopOperand(context, worklist, inst.arg1_and_kind());
-  int32_t arg0 = PopOperand(context, worklist, inst.arg0_and_kind());
+  int32_t arg1 = PopOperand(context, worklist, inst.arg1_and_kind(), callbacks);
+  int32_t arg0 = PopOperand(context, worklist, inst.arg0_and_kind(), callbacks);
   auto type_id = inst.type_id().has_value()
                      ? callbacks.RebuildType(
                            context.types().GetAsTypeInstId(worklist.Pop()))
@@ -343,14 +444,13 @@ auto SubstInst(Context& context, SemIR::InstId inst_id,
       continue;
     }
 
-    switch (callbacks.Subst(item.inst_id)) {
+    bool skip_type = false;
+    auto result = SubstInstCallbacks::SubstResult::FullySubstituted;
+    if (!item.skip) {
+      result = callbacks.Subst(item.inst_id);
+    }
+    switch (result) {
       case SubstInstCallbacks::SubstResult::FullySubstituted:
-        // If any instruction is an ErrorInst, combining it into another
-        // instruction will also produce an ErrorInst, so shortcut out here to
-        // save wasted work.
-        if (item.inst_id == SemIR::ErrorInst::InstId) {
-          return SemIR::ErrorInst::InstId;
-        }
         index = item.next_index;
         continue;
       case SubstInstCallbacks::SubstResult::SubstAgain: {
@@ -364,6 +464,9 @@ auto SubstInst(Context& context, SemIR::InstId inst_id,
       }
       case SubstInstCallbacks::SubstResult::SubstOperands:
         break;
+      case SubstInstCallbacks::SubstResult::SubstOperandsSkipType:
+        skip_type = true;
+        break;
       case SubstInstCallbacks::SubstResult::SubstOperandsAndRetry:
         item.is_repeated = true;
         break;
@@ -375,7 +478,7 @@ auto SubstInst(Context& context, SemIR::InstId inst_id,
     item.is_expanded = true;
     int first_operand = worklist.size();
     int next_index = item.next_index;
-    ExpandOperands(context, worklist, item.inst_id);
+    ExpandOperands(context, worklist, item.inst_id, skip_type);
 
     // If there are any operands, go and update them before rebuilding this
     // item.
@@ -414,7 +517,7 @@ class SubstConstantCallbacks final : public SubstInstCallbacks {
         substitutions_(substitutions) {}
 
   // Applies the given Substitutions to an instruction, in order to replace
-  // BindSymbolicName instructions with the value of the binding.
+  // SymbolicBinding instructions with the value of the binding.
   auto Subst(SemIR::InstId& inst_id) -> SubstResult override {
     if (context().constant_values().Get(inst_id).is_concrete()) {
       // This instruction is a concrete constant, so can't contain any
@@ -424,7 +527,7 @@ class SubstConstantCallbacks final : public SubstInstCallbacks {
 
     auto entity_name_id = SemIR::EntityNameId::None;
     if (auto bind =
-            context().insts().TryGetAs<SemIR::BindSymbolicName>(inst_id)) {
+            context().insts().TryGetAs<SemIR::SymbolicBinding>(inst_id)) {
       entity_name_id = bind->entity_name_id;
     } else if (auto bind =
                    context().insts().TryGetAs<SemIR::SymbolicBindingPattern>(
@@ -434,12 +537,13 @@ class SubstConstantCallbacks final : public SubstInstCallbacks {
       return SubstResult::SubstOperands;
     }
 
+    auto& entity_name = context().entity_names().Get(entity_name_id);
+
     // This is a symbolic binding. Check if we're substituting it.
     // TODO: Consider building a hash map for substitutions. We might have a
     // lot of them.
     for (auto [bind_index, replacement_id] : substitutions_) {
-      if (context().entity_names().Get(entity_name_id).bind_index() ==
-          bind_index) {
+      if (entity_name.bind_index() == bind_index) {
         // This is the binding we're replacing. Perform substitution.
         inst_id = context().constant_values().GetInstId(replacement_id);
         return SubstResult::FullySubstituted;

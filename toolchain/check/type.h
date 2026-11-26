@@ -15,17 +15,19 @@ namespace Carbon::Check {
 auto ValidateIntType(Context& context, SemIR::LocId loc_id,
                      SemIR::IntType result) -> bool;
 
-// Enforces that the bit width is 64 for a float.
-auto ValidateFloatBitWidth(Context& context, SemIR::LocId loc_id,
-                           SemIR::InstId inst_id) -> bool;
+// Enforces that an array type has a valid bound. Diagnostics are emitted at
+// `loc_id`.
+auto ValidateArrayType(Context& context, SemIR::LocId loc_id,
+                       SemIR::ArrayType result) -> bool;
 
-// Enforces that a float type has a valid bit width.
-auto ValidateFloatType(Context& context, SemIR::LocId loc_id,
-                       SemIR::FloatType result) -> bool;
+// Enforces that a float type has a valid bit width. If the `float_kind` field
+// is `None`, sets it to a suitable kind for the bit width.
+auto ValidateFloatTypeAndSetKind(Context& context, SemIR::LocId loc_id,
+                                 SemIR::FloatType& result) -> bool;
 
 // Gets the type to use for an unbound associated entity declared in this
 // interface. For example, this is the type of `I.T` after
-// `interface I { let T:! type; }`. The name of the interface is used for
+// `interface I { let T: type; }`. The name of the interface is used for
 // diagnostics.
 // TODO: Should we use a different type for each such entity, or the same type
 // for all associated entities?
@@ -42,9 +44,27 @@ auto GetSingletonType(Context& context, SemIR::TypeInstId singleton_id)
 auto GetConstType(Context& context, SemIR::TypeInstId inner_type_id)
     -> SemIR::TypeId;
 
+// Gets a qualified version of a type.
+auto GetQualifiedType(Context& context, SemIR::TypeId type_id,
+                      SemIR::TypeQualifiers quals) -> SemIR::TypeId;
+
 // Gets a class type.
 auto GetClassType(Context& context, SemIR::ClassId class_id,
                   SemIR::SpecificId specific_id) -> SemIR::TypeId;
+
+// Gets a C++ function pointer type. The returned type will be complete.
+auto GetCppFunctionPointerType(Context& context,
+                               SemIR::ClangFunctionPointerTypeId clang_type_id)
+    -> SemIR::TypeId;
+
+// Gets a C++ overload set type. The returned type will be complete.
+auto GetCppOverloadSetType(Context& context,
+                           SemIR::CppOverloadSetId overload_set_id,
+                           SemIR::SpecificId specific_id) -> SemIR::TypeId;
+
+// Gets a C++ template name type. The returned type will be complete.
+auto GetCppTemplateNameType(Context& context, SemIR::EntityNameId name_id,
+                            SemIR::ClangDeclId decl_id) -> SemIR::TypeId;
 
 // Gets a function type. The returned type will be complete.
 auto GetFunctionType(Context& context, SemIR::FunctionId fn_id,
@@ -60,30 +80,55 @@ auto GetFunctionTypeWithSelfType(Context& context,
                                  SemIR::InstId self_id) -> SemIR::TypeId;
 
 // Gets a generic class type, which is the type of a name of a generic class,
-// such as the type of `Vector` given `class Vector(T:! type)`. The returned
+// such as the type of `Vector` given `class Vector(T: type)`. The returned
 // type will be complete.
-auto GetGenericClassType(Context& context, SemIR::ClassId class_id,
-                         SemIR::SpecificId enclosing_specific_id)
+auto GetParameterizedClassType(Context& context, SemIR::ClassId class_id,
+                               SemIR::SpecificId enclosing_specific_id)
     -> SemIR::TypeId;
 
 // Gets a generic interface type, which is the type of a name of a generic
 // interface, such as the type of `AddWith` given
-// `interface AddWith(T:! type)`. The returned type will be complete.
+// `interface AddWith(T: type)`. The returned type will be complete.
 auto GetGenericInterfaceType(Context& context, SemIR::InterfaceId interface_id,
                              SemIR::SpecificId enclosing_specific_id)
+    -> SemIR::TypeId;
+
+// Gets a generic named constraint type, which is the type of a name of a
+// generic named constraint, such as the type of `AddWith` given `constraint
+// AddWith(T: type)`. The returned type will be complete.
+auto GetGenericNamedConstraintType(Context& context,
+                                   SemIR::NamedConstraintId named_constraint_id,
+                                   SemIR::SpecificId enclosing_specific_id)
     -> SemIR::TypeId;
 
 // Gets the facet type corresponding to a particular interface.
 auto GetInterfaceType(Context& context, SemIR::InterfaceId interface_id,
                       SemIR::SpecificId specific_id) -> SemIR::TypeId;
 
-// Gets the facet type for the given `info`.
-auto GetFacetType(Context& context, const SemIR::FacetTypeInfo& info)
+// Gets the facet type corresponding to a particular named constraint.
+auto GetNamedConstraintType(Context& context,
+                            SemIR::NamedConstraintId named_constraint_id,
+                            SemIR::SpecificId specific_id) -> SemIR::TypeId;
+
+// Gets the facet type for the given `declared_facet_type`.
+auto GetFacetType(Context& context,
+                  const SemIR::DeclaredFacetType& declared_facet_type)
     -> SemIR::TypeId;
 
-// Returns a pointer type whose pointee type is `pointee_type_id`.
+// Gets the type contained within the given facet value.
+auto GetFacetAccessType(Context& context, SemIR::InstId facet_value_inst_id)
+    -> SemIR::TypeId;
+
+// Returns a pointer type whose pointee type is `pointee_type_id`. The returned
+// type will be complete.
 auto GetPointerType(Context& context, SemIR::TypeInstId pointee_type_id)
     -> SemIR::TypeId;
+
+// If `type_id` is `Core.Array(T, N)` or a primitive array type, returns the
+// primitive array type that it is or adapts. Otherwise, returns `std::nullopt`.
+auto TryGetAsArrayType(Context& context, SemIR::LocId loc_id,
+                       SemIR::TypeId type_id)
+    -> std::optional<SemIR::ArrayType>;
 
 // Returns a struct type with the given fields.
 auto GetStructType(Context& context, SemIR::StructTypeFieldsId fields_id)
@@ -97,23 +142,41 @@ auto GetTupleType(Context& context, llvm::ArrayRef<SemIR::InstId> type_inst_ids)
 auto GetPatternType(Context& context, SemIR::TypeId scrutinee_type_id)
     -> SemIR::TypeId;
 
+// Returns the type component of the given form value.
+auto GetTypeComponent(Context& context, SemIR::InstId form_inst_id)
+    -> SemIR::TypeId;
+
 // Returns an unbound element type.
 auto GetUnboundElementType(Context& context, SemIR::TypeInstId class_type_id,
                            SemIR::TypeInstId element_type_id) -> SemIR::TypeId;
 
-// Convert a facet value or type value instruction to a canonical facet or type
-// value instruction.
+// Given a facet, returns its canonical facet representation.
 //
-// Type values are already canonical and are returned unchanged, except for
-// `FacetAccessType` which is unwrapped to find the facet value it refers to.
+// Facet values can be converted to `type` by wrapping them in an `as type`
+// conversion. While this wraps the facet in an additional instruction, it does
+// not destroy access to the underlying facet. This operation unwraps the
+// `as type` conversion if present so that there's only one (canonical) way to
+// represent the underlying facet, and returns the canonical inst from the
+// facet's constant value.
 //
-// For facet values, unwraps `FacetValue` instructions to get to an underlying
-// canonical type instruction.
-auto GetCanonicalizedFacetOrTypeValue(Context& context, SemIR::InstId inst_id)
+// This extra canonicalization step of unwrapping `as type` is important for
+// constant comparison of facet values, when the `as type` conversion is not
+// required to compare as a different value.
+//
+// For all facets other than `<facet> as type`, the canonical inst from the
+// facet's constant value is returned.
+auto GetCanonicalFacet(Context& context, SemIR::InstId inst_id)
     -> SemIR::InstId;
-auto GetCanonicalizedFacetOrTypeValue(Context& context,
-                                      SemIR::ConstantId const_id)
+auto GetCanonicalFacet(Context& context, SemIR::ConstantId const_id)
     -> SemIR::ConstantId;
+
+// If `inst_id` is a `facet as type`, return that canonical facet inside the
+// conversion. Otherwise, return None.
+//
+// In particular, this returns None for non-canonical instructions if no
+// conversion was unwrapped, to preserve source locations in the caller.
+auto TryGetCanonicalFacet(Context& context, SemIR::InstId inst_id)
+    -> SemIR::InstId;
 
 }  // namespace Carbon::Check
 

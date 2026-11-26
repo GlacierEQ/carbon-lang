@@ -7,11 +7,13 @@
 
 #include <compare>
 #include <concepts>
+#include <cstdint>
 #include <iterator>
 #include <type_traits>
 
 #include "common/ostream.h"
 #include "llvm/ADT/iterator.h"
+#include "llvm/Support/Format.h"
 
 namespace Carbon {
 
@@ -58,7 +60,7 @@ struct IdBase : public AnyIdBase, public Printable<IdT> {
   auto Print(llvm::raw_ostream& out) const -> void {
     out << IdT::Label;
     if (has_value()) {
-      out << index;
+      out << llvm::format_hex_no_prefix(index, 0, /*Upper=*/true);
     } else {
       out << "<none>";
     }
@@ -86,6 +88,17 @@ struct IndexBase : public IdBase<IdT> {
   friend auto operator<=>(IndexBase<IdT> lhs, IndexBase<IdT> rhs)
       -> std::strong_ordering {
     return lhs.index <=> rhs.index;
+  }
+
+  // Print indexed ids in decimal, since they won't have tagging (because, as
+  // the class comment explains, these ids are not entirely opaque).
+  auto Print(llvm::raw_ostream& out) const -> void {
+    out << IdT::Label;
+    if (this->has_value()) {
+      out << this->index;
+    } else {
+      out << "<none>";
+    }
   }
 };
 
@@ -129,7 +142,7 @@ class IndexIterator
     return *this;
   }
 
-  // Prints the raw token index.
+  // Prints the raw index.
   auto Print(llvm::raw_ostream& output) const -> void {
     output << index_.index;
   }

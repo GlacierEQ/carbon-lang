@@ -10,7 +10,7 @@ namespace Carbon::Parse {
 static auto ExpectAsOrTypeExpression(Context& context) -> void {
   if (context.PositionIs(Lex::TokenKind::As)) {
     // as <expression> ...
-    context.AddLeafNode(NodeKind::DefaultSelfImplAs, context.Consume());
+    context.AddLeafNode(NodeKind::ImplDefaultSelfAs, context.Consume());
     context.PushState(StateKind::Expr);
   } else {
     // <expression> as <expression>...
@@ -29,11 +29,13 @@ auto HandleImplAfterIntroducer(Context& context) -> void {
     context.PushState(StateKind::ImplAfterForall);
     context.AddLeafNode(NodeKind::Forall, context.Consume());
     if (context.PositionIs(Lex::TokenKind::OpenSquareBracket)) {
-      context.PushState(StateKind::PatternListAsImplicit);
+      context.PushState(StateKind::PatternListAsImplicit, *context.position(),
+                        BindingContext::DeducedParam);
     } else {
       CARBON_DIAGNOSTIC(ImplExpectedAfterForall, Error,
                         "expected `[` after `forall` in `impl` declaration");
-      context.emitter().Emit(*context.position(), ImplExpectedAfterForall);
+      context.emitter().Emit(context.OpeningBracketInsertionPoint(),
+                             ImplExpectedAfterForall);
       context.ReturnErrorOnState();
       // If we aren't producing a node from the PatternListAsImplicit state,
       // we still need to create a node to be the child of the `ImplForall`
@@ -62,13 +64,13 @@ auto HandleImplAfterForall(Context& context) -> void {
 auto HandleImplBeforeAs(Context& context) -> void {
   auto state = context.PopState();
   if (auto as = context.ConsumeIf(Lex::TokenKind::As)) {
-    context.AddNode(NodeKind::TypeImplAs, *as, state.has_error);
+    context.AddNode(NodeKind::ImplTypeAs, *as, state.has_error);
     context.PushState(StateKind::Expr);
   } else {
     if (!state.has_error) {
       CARBON_DIAGNOSTIC(ImplExpectedAs, Error,
                         "expected `as` in `impl` declaration");
-      context.emitter().Emit(*context.position(), ImplExpectedAs);
+      context.emitter().Emit(context.PointAfterPreviousToken(), ImplExpectedAs);
     }
     context.ReturnErrorOnState();
   }

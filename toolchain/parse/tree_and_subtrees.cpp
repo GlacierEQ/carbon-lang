@@ -9,6 +9,7 @@
 
 #include "toolchain/base/fixed_size_value_store.h"
 #include "toolchain/lex/token_index.h"
+#include "toolchain/parse/typed_nodes.h"
 
 namespace Carbon::Parse {
 
@@ -35,17 +36,19 @@ TreeAndSubtrees::TreeAndSubtrees(const Lex::TokenizedBuffer& tokens,
         CARBON_CHECK(static_cast<size_t>(child.index) < subtree_sizes_.size());
         size += subtree_sizes_.Get(child);
         if (kind.has_bracket() && i == kind.child_count() - 1) {
-          CARBON_CHECK(kind.bracket() == tree.node_kind(child),
-                       "Node {0} with child count {1} needs bracket {2}, found "
-                       "wrong bracket {3}",
-                       kind, kind.child_count(), kind.bracket(),
-                       tree.node_kind(child));
+          CARBON_CHECK(
+              kind.bracket() == tree.node_kind(child),
+              "NodeId {0} ({1}) with child count {2} needs bracket {3}, found "
+              "wrong bracket {4}",
+              n, kind, kind.child_count(), kind.bracket(),
+              tree.node_kind(child));
         }
       }
     } else {
       while (true) {
-        CARBON_CHECK(!size_stack.empty(), "Node {0} is missing bracket {1}",
-                     kind, kind.bracket());
+        CARBON_CHECK(!size_stack.empty(),
+                     "NodeId {0} ({1}) is missing bracket {2}", kind, n,
+                     kind.bracket());
         auto child = size_stack.pop_back_val();
         size += subtree_sizes_.Get(child);
         if (kind.bracket() == tree.node_kind(child)) {
@@ -137,8 +140,8 @@ auto TreeAndSubtrees::roots() const -> llvm::iterator_range<SiblingIterator> {
       SiblingIterator(*this, NodeId(-1)));
 }
 
-auto TreeAndSubtrees::PrintNode(llvm::raw_ostream& output, NodeId n, int depth,
-                                bool preorder) const -> bool {
+auto TreeAndSubtrees::YamlPrintNode(llvm::raw_ostream& output, NodeId n,
+                                    int depth, bool preorder) const -> bool {
   output.indent(2 * (depth + 2));
   output << "{";
   // If children are being added, include node_index in order to disambiguate
@@ -164,26 +167,85 @@ auto TreeAndSubtrees::PrintNode(llvm::raw_ostream& output, NodeId n, int depth,
   return false;
 }
 
-auto TreeAndSubtrees::Print(llvm::raw_ostream& output) const -> void {
-  output << "- filename: " << tokens_->source().filename() << "\n"
-         << "  parse_tree: [\n";
+auto TreeAndSubtrees::PrettyPrintNode(llvm::raw_ostream& output, NodeId n,
+                                      int depth,
+                                      llvm::BitVector& pending_parents) const
+    -> void {
+  output.indent(2);
+  // In this mode we treat all nodes as nested under the parse tree root.
+  ++depth;
+  CARBON_CHECK(pending_parents.find_last() <= depth,
+               "Node interleaved between a non-ancestor and its child");
+  pending_parents.resize(depth);
+
+  for (int i = 0; i < depth; ++i) {
+    if (i == depth - 1) {
+      if (pending_parents.test(i)) {
+        output << "├─";
+      } else {
+        output << "╭─";
+        pending_parents.set(i);
+      }
+    } else {
+      if (pending_parents.test(i)) {
+        output << "│ ";
+      } else {
+        output << "  ";
+      }
+    }
+  }
+  output << tree_->node_kind(n) << " '"
+         << tokens_->GetTokenText(tree_->node_token(n)) << "'";
+
+  if (tree_->node_has_error(n)) {
+    output << " has_error";
+  }
+}
+
+auto TreeAndSubtrees::PrintYamlPostorder(llvm::raw_ostream& output) const
+    -> void {
+  PrintPostorder(output, /*yaml=*/true);
+}
+
+auto TreeAndSubtrees::PrettyPrint(llvm::raw_ostream& output) const -> void {
+  PrintPostorder(output, /*yaml=*/false);
+}
+
+auto TreeAndSubtrees::PrintPostorder(llvm::raw_ostream& output, bool yaml) const
+    -> void {
+  output << "- filename: " << tokens_->source().filename() << "\n";
+  if (yaml) {
+    output << "  parse_tree: [\n";
+  }
 
   // Walk the tree in reverse, just to calculate depths for each node.
   llvm::SmallVector<int> depths(tree_->size(), 0);
-  for (auto [n, depth] : llvm::reverse(llvm::zip(tree_->postorder(), depths))) {
+  for (auto [n, depth] :
+       llvm::reverse(llvm::zip_equal(tree_->postorder(), depths))) {
     for (auto child : children(n)) {
       depths[child.index] = depth + 1;
     }
   }
 
-  for (auto [n, depth] : llvm::zip(tree_->postorder(), depths)) {
-    PrintNode(output, n, depth, /*preorder=*/false);
-    output << ",\n";
+  llvm::BitVector pending_parents;
+  for (auto [n, depth] : llvm::zip_equal(tree_->postorder(), depths)) {
+    if (yaml) {
+      YamlPrintNode(output, n, depth, /*preorder=*/false);
+      output << ",\n";
+    } else {
+      PrettyPrintNode(output, n, depth, pending_parents);
+      output << "\n";
+    }
   }
-  output << "  ]\n";
+  if (yaml) {
+    output << "  ]\n";
+  } else {
+    output << "  (root)\n";
+  }
 }
 
-auto TreeAndSubtrees::PrintPreorder(llvm::raw_ostream& output) const -> void {
+auto TreeAndSubtrees::PrintYamlPreorder(llvm::raw_ostream& output) const
+    -> void {
   output << "- filename: " << tokens_->source().filename() << "\n"
          << "  parse_tree: [\n";
 
@@ -204,7 +266,7 @@ auto TreeAndSubtrees::PrintPreorder(llvm::raw_ostream& output) const -> void {
     int depth;
     std::tie(n, depth) = node_stack.pop_back_val();
 
-    if (PrintNode(output, n, depth, /*preorder=*/true)) {
+    if (YamlPrintNode(output, n, depth, /*preorder=*/true)) {
       // Has children, so we descend. We append the children in order here as
       // well because they will get reversed when popped off the stack.
       for (NodeId sibling_n : children(n)) {
@@ -251,7 +313,8 @@ auto TreeAndSubtrees::GetSubtreeTokenRange(NodeId node_id) const
   return range;
 }
 
-auto TreeAndSubtrees::NodeToDiagnosticLoc(NodeId node_id, bool token_only) const
+auto TreeAndSubtrees::NodeToDiagnosticLoc(NodeId node_id,
+                                          LocExtent extent) const
     -> Diagnostics::ConvertedLoc {
   // Support the invalid token as a way to emit only the filename, when there
   // is no line association.
@@ -259,31 +322,24 @@ auto TreeAndSubtrees::NodeToDiagnosticLoc(NodeId node_id, bool token_only) const
     return {{.filename = tree_->tokens().source().filename()}, -1};
   }
 
-  if (token_only) {
+  if (extent == LocExtent::Token) {
     return tree_->tokens().TokenToDiagnosticLoc(tree_->node_token(node_id));
+  }
+
+  if (extent == LocExtent::DeclaredName) {
+    // `children` visits the last child first, so this finds the last name.
+    for (NodeId child : children(node_id)) {
+      if (tree_->node_kind(child).category().HasAnyOf(
+              NodeCategory::NonExprName)) {
+        return tree_->tokens().TokenToDiagnosticLoc(tree_->node_token(child));
+      }
+    }
   }
 
   // Construct a location that encompasses all tokens that descend from this
   // node (including the root).
-  Lex::InclusiveTokenRange token_range = GetSubtreeTokenRange(node_id);
-  auto begin_loc = tree_->tokens().TokenToDiagnosticLoc(token_range.begin);
-  if (token_range.begin == token_range.end) {
-    return begin_loc;
-  }
-  auto end_loc = tree_->tokens().TokenToDiagnosticLoc(token_range.end);
-  begin_loc.last_byte_offset = end_loc.last_byte_offset;
-  // For multiline locations we simply return the rest of the line for now
-  // since true multiline locations are not yet supported.
-  if (begin_loc.loc.line_number != end_loc.loc.line_number) {
-    begin_loc.loc.length =
-        begin_loc.loc.line.size() - begin_loc.loc.column_number + 1;
-  } else {
-    if (begin_loc.loc.column_number != end_loc.loc.column_number) {
-      begin_loc.loc.length = end_loc.loc.column_number + end_loc.loc.length -
-                             begin_loc.loc.column_number;
-    }
-  }
-  return begin_loc;
+  return tree_->tokens().TokenRangeToDiagnosticLoc(
+      GetSubtreeTokenRange(node_id));
 }
 
 auto TreeAndSubtrees::SiblingIterator::Print(llvm::raw_ostream& output) const

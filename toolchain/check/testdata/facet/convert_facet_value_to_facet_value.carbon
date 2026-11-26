@@ -2,7 +2,7 @@
 // Exceptions. See /LICENSE for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
-// INCLUDE-FILE: toolchain/testing/testdata/min_prelude/facet_types.carbon
+// INCLUDE-FILE: toolchain/testing/testdata/min_prelude/convert.carbon
 //
 // AUTOUPDATE
 // TIP: To test this file alone, run:
@@ -20,7 +20,7 @@ class C {}
 impl C as Z {}
 impl C as Y {}
 
-fn G(z:! Z) {}
+fn G(unused generic z: Z) {}
 
 fn F() {
   G(C);
@@ -38,8 +38,8 @@ library "[[@TEST_NAME]]";
 interface Z {}
 
 interface Y {}
-impl forall [T:! Y] T as Z {}
+impl forall [T: Y] T as Z {}
 
-fn F(U:! Y) {
+fn F(generic U: Y) {
   U as Z;
 }

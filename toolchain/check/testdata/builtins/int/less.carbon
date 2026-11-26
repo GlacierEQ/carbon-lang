@@ -32,26 +32,22 @@ fn RuntimeCallIsValid(a: i32, b: i32) -> bool {
   //@dump-sem-ir-end
 }
 
-// CHECK:STDOUT: --- int_less.carbon
+// CHECK:STDOUT: --- int_less.carbon = $int_less
 // CHECK:STDOUT:
 // CHECK:STDOUT: constants {
+// CHECK:STDOUT:   type: type = facet_type <type> [concrete]
 // CHECK:STDOUT:   %int_32: Core.IntLiteral = int_value 32 [concrete]
 // CHECK:STDOUT:   %i32: type = class_type @Int, @Int(%int_32) [concrete]
 // CHECK:STDOUT:   %Less.type: type = fn_type @Less [concrete]
 // CHECK:STDOUT:   %Less: %Less.type = struct_value () [concrete]
 // CHECK:STDOUT: }
 // CHECK:STDOUT:
-// CHECK:STDOUT: imports {
-// CHECK:STDOUT: }
-// CHECK:STDOUT:
-// CHECK:STDOUT: fn @RuntimeCallIsValid(%a.param: %i32, %b.param: %i32) -> bool {
+// CHECK:STDOUT: fn @RuntimeCallIsValid(%a.param: %i32, %b.param: %i32) -> out %return.param: bool {
 // CHECK:STDOUT: !entry:
 // CHECK:STDOUT:   %Less.ref: %Less.type = name_ref Less, file.%Less.decl [concrete = constants.%Less]
 // CHECK:STDOUT:   %a.ref: %i32 = name_ref a, %a
 // CHECK:STDOUT:   %b.ref: %i32 = name_ref b, %b
 // CHECK:STDOUT:   %Less.call: init bool = call %Less.ref(%a.ref, %b.ref)
-// CHECK:STDOUT:   %.loc18_20.1: bool = value_of_initializer %Less.call
-// CHECK:STDOUT:   %.loc18_20.2: bool = converted %Less.call, %.loc18_20.1
-// CHECK:STDOUT:   return %.loc18_20.2
+// CHECK:STDOUT:   return %Less.call
 // CHECK:STDOUT: }
 // CHECK:STDOUT:

@@ -18,16 +18,21 @@ auto LowerToLLVM(
     llvm::LLVMContext& llvm_context,
     llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem> fs,
     const Parse::GetTreeAndSubtreesStore& tree_and_subtrees_getters,
-    const SemIR::File& sem_ir, const LowerToLLVMOptions& options)
+    const SemIR::File& sem_ir, int total_ir_count,
+    SemIR::GetInstNamerFn get_inst_namer, const LowerToLLVMOptions& options)
     -> std::unique_ptr<llvm::Module> {
-  Context context(&llvm_context, std::move(fs), options.want_debug_info,
-                  &tree_and_subtrees_getters, sem_ir.filename(),
-                  options.vlog_stream);
+  Context context(
+      &llvm_context, std::move(fs), options.want_debug_info,
+      &tree_and_subtrees_getters,
+      sem_ir.cpp_file() ? sem_ir.cpp_file()->code_generator() : nullptr,
+      sem_ir.filename(), total_ir_count, options.opt_level,
+      options.mangle_string_fingerprint, options.vlog_stream);
 
-  // TODO: Consider disabling instruction naming by default if we're not
-  // producing textual LLVM IR.
-  SemIR::InstNamer inst_namer(&sem_ir);
-  context.GetFileContext(&sem_ir, &inst_namer).LowerDefinitions();
+  const SemIR::InstNamer* inst_namer = nullptr;
+  if (options.generate_inst_names) {
+    inst_namer = &get_inst_namer();
+  }
+  context.GetFileContext(&sem_ir, inst_namer).LowerDefinitions();
 
   std::unique_ptr<llvm::Module> module = std::move(context).Finalize();
 
@@ -36,10 +41,6 @@ auto LowerToLLVM(
     module->print(*options.vlog_stream, /*AAW=*/nullptr,
                   /*ShouldPreserveUseListOrder=*/false,
                   /*IsForDebug=*/true);
-  }
-  if (options.dump_stream) {
-    module->print(*options.dump_stream, /*AAW=*/nullptr,
-                  /*ShouldPreserveUseListOrder=*/true);
   }
 
   if (options.llvm_verifier_stream) {
